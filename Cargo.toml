@@ -68,3 +68,16 @@ proto-parse = ["protox"]
 pretty_assertions = "1"
 tempfile = "3"
 insta = { version = "1", features = ["yaml"] }
+
+# Lint levels for the CI gate (scripts/lint-ratchet.sh). Clippy findings are
+# warnings, not errors: the committed baseline in ci/ only lets their count
+# shrink. unsafe_code is forbidden outright because the crate has none.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+let_underscore_must_use = "warn"
+allow_attributes_without_reason = "warn"

@@ -1,0 +1,48 @@
+name: CI
+
+# The Rust gate: formatting, clippy (pedantic, unwrap/expect, swallowed
+# results, #[allow] without a reason) and the test suite. Formatting drift and
+# clippy findings that predate the gate are recorded in ci/ as a baseline that
+# may only shrink; scripts/lint-ratchet.sh fails on anything new.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The baseline counts were recorded with this toolchain; newer clippy
+  # releases add lints, so bump it together with `scripts/lint-ratchet.sh update`.
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  lint:
+    name: fmt + clippy ratchet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/lint-ratchet.sh check
+
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
