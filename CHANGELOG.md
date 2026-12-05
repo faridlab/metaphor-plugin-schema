@@ -7,6 +7,17 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-05
+
+### Fixed
+
+- **A webapp client of a module that owns no Postgres schema calls the path the service mounts**:
+  such a module's index names only `module:` (a service's own schema, `module: serpa-service`), and
+  the client used that name as written, so it called `/api/v1/serpa-service/...` while the service
+  nests the module under an identifier, `/api/v1/serpa_service`. The fallback is now spelled with
+  underscores. With it, a consumer regenerating its clients needs no script that rewrites module
+  names afterwards.
+
 ## [0.44.0] - 2026-11-25
 
 ### Added

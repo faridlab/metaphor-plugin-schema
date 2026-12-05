@@ -136,13 +136,13 @@ mod tests {
     /// Create a unique temp schema dir with the given `models/index.model.yaml`
     /// body (`None` = no index). Returns the schema dir.
     fn temp_schema_dir(index_body: Option<&str>) -> PathBuf {
+        // A per-process counter, not the clock: tests run in parallel and the clock's
+        // resolution lets two of them pick the same directory and read each other's index.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "webgen-api-client-test-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let models = dir.join("models");
         std::fs::create_dir_all(&models).expect("create temp schema models dir");
