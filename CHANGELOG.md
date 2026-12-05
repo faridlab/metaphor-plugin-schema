@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-05
+
 ### Fixed
 
 - **A webapp client of a module that owns no Postgres schema calls the path the service mounts**:
