@@ -12,13 +12,18 @@ use std::path::{Path, PathBuf};
 /// (`module: assets`, `schema: asset`; `module: payment-gateway`, `schema: payment_gateway`),
 /// so the schema wins. `module:` is the fallback for an index whose schema is missing, empty or
 /// `public`. Returns `None` when the index is missing, unreadable, or declares neither.
+///
+/// The fallback is spelled the way a mount is: a service nests a module's routes under an
+/// identifier (`/api/v1/serpa_service`), never under a dashed project name, so `module:
+/// serpa-service` resolves to `serpa_service`. Left dashed, every client of that module would
+/// call a path nothing serves.
 pub(crate) fn read_schema_module_name(schema_dir: &Path) -> Option<String> {
     let (module, schema) = read_index_names(schema_dir)?;
     crate::generators::openapi::mount_segment(schema.as_deref())
         .map(str::to_string)
         .or_else(|| {
             module
-                .map(|m| m.trim().to_string())
+                .map(|m| m.trim().replace('-', "_"))
                 .filter(|m| !m.is_empty())
         })
 }
@@ -393,13 +398,13 @@ mod tests {
     /// Create a unique temp schema dir with the given `models/index.model.yaml`
     /// body (`None` = create the dir without an index). Returns the schema dir.
     fn temp_schema_dir(index_body: Option<&str>) -> PathBuf {
+        // A per-process counter, not the clock: tests run in parallel and the clock's
+        // resolution lets two of them pick the same directory and read each other's index.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "webgen-config-test-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let models = dir.join("models");
         std::fs::create_dir_all(&models).expect("create temp schema models dir");
@@ -455,6 +460,9 @@ mod tests {
             // No usable schema: the module name is the only name there is.
             ("module: orders\nschema: \"\"\n", "orders"),
             ("module: orders\nschema: public\n", "orders"),
+            // A dashed module name with no schema mounts as an identifier.
+            ("module: serpa-service\nversion: 2\n", "serpa_service"),
+            ("module: serpa-service\nschema: public\n", "serpa_service"),
         ] {
             let dir = temp_schema_dir(Some(index));
             let config = Config::new("backbone_x").with_schema_dir(Some(dir.clone()));
