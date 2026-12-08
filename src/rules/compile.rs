@@ -580,6 +580,11 @@ pub fn foreign_key_audit_query(schema: &crate::ast::ModuleSchema, model: &Model,
     ))
 }
 
+/// The most checks (row rules, state fields and delete guards) a write guard's `check` holds
+/// while staying under clippy's 100-line function limit: rustfmt lays a check out over up to
+/// fifteen lines, and the setup around them takes about fifteen more.
+const MAX_GUARD_CHECKS: usize = 5;
+
 /// The Rust items of `model`'s write guard: `<Model>RowRules`, checking each compiled rule
 /// against the row a create or update would store. A rule marked `refuse` refuses the write;
 /// every other one runs in shadow.
@@ -590,6 +595,12 @@ pub fn render_guard(
     state_fields: &[String],
 ) -> String {
     let name = &model.name;
+    // The body is one block per declared check, so its length follows the schema.
+    let long = if rules.len() + deletes.len() + state_fields.len() > MAX_GUARD_CHECKS {
+        "    #[allow(clippy::too_many_lines, reason = \"one check per rule the schema declares\")]\n"
+    } else {
+        ""
+    };
     let mut out = String::new();
     out.push_str(&format!(
         "\n/// The rules the schema declares for `{name}`, checked against the row a create or update\n\
@@ -599,6 +610,7 @@ pub fn render_guard(
          pub struct {name}RowRules;\n\n\
          #[async_trait::async_trait]\n\
          impl backbone_core::write_guard::WriteGuard<{name}> for {name}RowRules {{\n\
+         {long}\
          \x20   async fn check(\n\
          \x20       &self,\n\
          \x20       ctx: &backbone_core::write_guard::WriteCtx<'_, {name}>,\n\
@@ -1151,6 +1163,17 @@ pub(crate) mod tests {
         let expiry = compile("root_path == null || $this.risk_score > now()").unwrap();
         assert!(expiry.rust.ends_with("r::gt(r::field(row, \"risk_score\"), r::at(ctx.at)))"), "{}", expiry.rust);
         assert_eq!(expiry.changed_fields, vec!["root_path".to_string(), "risk_score".to_string()]);
+    }
+
+    #[test]
+    fn a_guard_past_the_function_length_limit_allows_too_many_lines_with_a_reason() {
+        let allow = "    #[allow(clippy::too_many_lines, reason = \"one check per rule the schema declares\")]\n    async fn check(";
+        let rules = |n: usize| (0..n).map(|_| compile("name.length > 0").unwrap()).collect::<Vec<_>>();
+        let state = ["status".to_string()];
+        let big = render_guard(&bucket(), &rules(MAX_GUARD_CHECKS), &[], &state);
+        assert!(big.contains(allow), "{big}");
+        let small = render_guard(&bucket(), &rules(MAX_GUARD_CHECKS), &[], &[]);
+        assert!(!small.contains("too_many_lines"), "{small}");
     }
 
     #[test]
