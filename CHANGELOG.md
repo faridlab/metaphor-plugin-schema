@@ -15,12 +15,21 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
   `Internal` variants and answered both 500. Those two now log the detail and answer a JSON 500
   `{"success": false, "error": {"code": "internal", "message": "the request could not be completed"}}`.
   A new `Unavailable` variant, built from `RepositoryError::Unavailable`, answers a JSON 503
-  `{"success": false, "error": {"code": "unavailable", ...}}` so a client retries. The variants
-  that blame the caller (`NotFound`, `Validation`, the hook-rule variants) are unchanged. The
-  `<MODEL>_DATABASE_ERROR` and `<MODEL>_INTERNAL_ERROR` codes are gone. The nested history route of
-  an `@audited` model now answers every database outage 503 (it answered only a pool timeout or
-  close). Needs a backbone-core release with `RepositoryError::Unavailable`; a consumer regenerates
-  its handlers after updating it.
+  `{"success": false, "error": {"code": "unavailable", "message": "please try again in a moment"}}`
+  so a client retries. The `<MODEL>_DATABASE_ERROR` and `<MODEL>_INTERNAL_ERROR` codes are gone.
+  The nested history route of an `@audited` model now answers every database outage 503 (it
+  answered only a pool timeout or close). Needs backbone-core 3.21.0 or later, which adds
+  `RepositoryError::Unavailable`; a consumer regenerates its handlers after updating it.
+
+### Changed
+
+- **Every variant of a generated `<Model>Error` answers `error: {code, message}`.** `error` used to be
+  the bare code string (`"PAYOUT_NOT_FOUND"`) with the message beside it; it is now an object, so a
+  client reads `error.code` for every answer. The body shape of `NotFound`, `Validation` and the
+  hook-rule variants therefore changes: `{"success": false, "error": "<MODEL>_NOT_FOUND", "message": "Not found: ..."}`
+  becomes `{"success": false, "error": {"code": "<MODEL>_NOT_FOUND", "message": "..."}}`. Each variant
+  keeps its code. The message of a client fault is the variant's own sentence, without the
+  `Not found: ` or `Validation error: ` prefix the enum's `Display` adds.
 
 ## [0.44.1] - 2026-12-05
 

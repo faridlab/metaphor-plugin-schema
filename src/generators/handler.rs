@@ -347,27 +347,35 @@ impl HandlerGenerator {
         writeln!(output, "        use axum::http::StatusCode;").unwrap();
         writeln!(output, "        use axum::Json;").unwrap();
         writeln!(output).unwrap();
-        // A fault of the database or the service is answered without its text: the
-        // sentence can carry SQL, table names and driver messages. It goes to the log.
-        // The log line carries the handler's module path, which names the model.
+        // Every variant answers `error: {code, message}`. A fault of the database or the
+        // service is answered without its text, because the sentence can carry SQL, table
+        // names and driver messages: the detail goes to the log, the client gets a fixed
+        // sentence. The log line carries the handler's module path, which names the model.
         output.push_str(
-            r#"        fn fault(status: StatusCode, code: &str, message: &str, detail: &str) -> axum::response::Response {{
-            tracing::error!(error = %detail, code, "request failed");
-            axum::response::IntoResponse::into_response((status, Json(serde_json::json!({ "success": false, "error": { "code": code, "message": message } }))))
+            r#"        fn respond(status: StatusCode, code: &str, message: &str) -> axum::response::Response {
+            axum::response::IntoResponse::into_response((
+                status,
+                Json(serde_json::json!({ "success": false, "error": { "code": code, "message": message } })),
+            ))
         }
 
-        let (status, code) = match &self {
+        fn fault(status: StatusCode, code: &str, message: &str, detail: &str) -> axum::response::Response {
+            tracing::error!(error = %detail, code, "request failed");
+            respond(status, code, message)
+        }
+
+        let (status, code, message) = match &self {
             Self::Unavailable(detail) => return fault(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "please try again in a moment", detail),
             Self::Database(detail) | Self::Internal(detail) => return fault(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the request could not be completed", detail),
 "#,
         );
         writeln!(
             output,
-            "            Self::NotFound(_) => (StatusCode::NOT_FOUND, \"{}_NOT_FOUND\"),",
+            "            Self::NotFound(msg) => (StatusCode::NOT_FOUND, \"{}_NOT_FOUND\", msg.as_str()),",
             model_upper
         )
         .unwrap();
-        writeln!(output, "            Self::Validation(_) => (StatusCode::BAD_REQUEST, \"{}_VALIDATION_ERROR\"),", model_upper).unwrap();
+        writeln!(output, "            Self::Validation(msg) => (StatusCode::BAD_REQUEST, \"{}_VALIDATION_ERROR\", msg.as_str()),", model_upper).unwrap();
 
         // Domain-specific error variants → 422 Unprocessable Entity
         for (code, _message) in &domain_rules {
@@ -375,24 +383,13 @@ impl HandlerGenerator {
             let error_code = format!("{}_{}", model_upper, code.to_uppercase());
             writeln!(
                 output,
-                "            Self::{}(_) => (StatusCode::UNPROCESSABLE_ENTITY, \"{}\"),",
+                "            Self::{}(msg) => (StatusCode::UNPROCESSABLE_ENTITY, \"{}\", msg.as_str()),",
                 variant_name, error_code
             )
             .unwrap();
         }
 
-        writeln!(output, "        }};").unwrap();
-        writeln!(output).unwrap();
-        writeln!(output, "        let body = serde_json::json!({{").unwrap();
-        writeln!(output, "            \"success\": false,").unwrap();
-        writeln!(output, "            \"error\": code,").unwrap();
-        writeln!(output, "            \"message\": self.to_string(),").unwrap();
-        writeln!(output, "        }});").unwrap();
-        writeln!(output).unwrap();
-        writeln!(output, "        (status, Json(body)).into_response()").unwrap();
-        writeln!(output, "    }}").unwrap();
-        writeln!(output, "}}").unwrap();
-        writeln!(output).unwrap();
+        output.push_str("        };\n\n        respond(status, code, message)\n    }\n}\n\n");
 
         // Generate domain error code constants
         if !domain_rules.is_empty() {
@@ -1764,9 +1761,17 @@ mod tests {
         assert!(out.contains("tracing::error!(error = %detail, code, \"request failed\");"), "{out}");
         assert!(out.contains("\"error\": { \"code\": code, \"message\": message }"), "{out}");
         assert!(!out.contains("message\": detail"), "{out}");
-        // A client fault keeps its sentence: the caller needs it to fix the request.
-        assert!(out.contains("Self::NotFound(_) => (StatusCode::NOT_FOUND, \"PAYOUT_NOT_FOUND\"),"), "{out}");
-        assert!(out.contains("Self::Validation(_) => (StatusCode::BAD_REQUEST, \"PAYOUT_VALIDATION_ERROR\"),"), "{out}");
+        // A client fault keeps its code and its own sentence (the caller needs it to fix the
+        // request), under the same `error: {code, message}` object as a fault.
+        assert!(out.contains("Self::NotFound(msg) => (StatusCode::NOT_FOUND, \"PAYOUT_NOT_FOUND\", msg.as_str()),"), "{out}");
+        assert!(out.contains("Self::Validation(msg) => (StatusCode::BAD_REQUEST, \"PAYOUT_VALIDATION_ERROR\", msg.as_str()),"), "{out}");
+        // One body shape for every variant: `error` is never a bare code string, and the
+        // message is never the enum's own `Display` (which prefixes the variant's name).
+        assert!(!out.contains("\"error\": code,") && !out.contains("self.to_string()"), "{out}");
+        assert_eq!(out.matches("serde_json::json!(").count(), 1, "{out}");
+        // The template is emitted as text: an unbalanced brace (an escape left in a plain
+        // string) would only show when a consumer compiles it.
+        assert_eq!(out.matches('{').count(), out.matches('}').count(), "{out}");
     }
 
     /// A database that cannot answer is a 503 `unavailable` the client may retry, never a
@@ -1798,6 +1803,21 @@ mod tests {
         });
         let out = render_error_types(Some(&hook));
         assert_eq!(out.matches("    Unavailable(String),").count(), 1, "{out}");
+    }
+
+    /// A hook-rule variant answers 422 under its own code, with the rule's sentence.
+    #[test]
+    fn a_hook_rule_variant_answers_422_under_its_code() {
+        let mut hook = Hook::new("Payout", "Payout");
+        hook.rules.push(crate::ast::hook::Rule {
+            name: "r".into(),
+            message: "Over limit".into(),
+            code: Some("OVER_LIMIT".into()),
+            ..Default::default()
+        });
+        let out = render_error_types(Some(&hook));
+        assert!(out.contains("Self::OverLimit(msg) => (StatusCode::UNPROCESSABLE_ENTITY, \"PAYOUT_OVER_LIMIT\", msg.as_str()),"), "{out}");
+        assert_eq!(out.matches('{').count(), out.matches('}').count(), "{out}");
     }
 
     /// The history route answers every way the database can fail to answer with 503, not
