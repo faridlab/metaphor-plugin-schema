@@ -3,12 +3,12 @@ id: 01M9AHD8259ZH218ZGF44W3AMN
 number: 6
 title: "Generated down migrations drop foreign keys, check constraints, indexes and audit triggers that older migrations created; a down should drop only what its own up added"
 type: bug
-status: todo
+status: done
 priority: p1
 reporter: faridlab
 labels: [schema-generator, migrations, data-loss]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -59,3 +59,10 @@ Pick one of these, cheapest first:
 3. **Split the generator's output** so each forward migration contains only objects that no earlier migration creates (computed from the migration files on disk, as the stabilizer already reads them), and the down drops only those.
 
 Add a test for the round trip: schema with the object created by a first migration, then the generated up and down, then a comparison.
+
+## Resolution
+
+Fixed in commit `42c9096`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- generators::sql::tests::guarded_downs_drop_only_what_their_up_marked
+- generators::data_change_audit::tests::up_creates_only_an_absent_trigger_and_down_drops_only_its_own

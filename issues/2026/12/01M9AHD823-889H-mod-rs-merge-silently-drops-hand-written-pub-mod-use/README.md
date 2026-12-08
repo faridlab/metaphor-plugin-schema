@@ -3,12 +3,12 @@ id: 01M9AHD823889HKJXESVSNXEKW
 number: 4
 title: "Regenerating a mod.rs silently deletes hand-written pub mod, pub use and use lines outside the CUSTOM markers, because the unprotected-code warning ignores those line prefixes"
 type: bug
-status: todo
+status: done
 priority: p1
 reporter: faridlab
 labels: [schema-generator, rust, data-loss, mod-wiring]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -63,3 +63,13 @@ Either the line survives, or the run says plainly which hand line it is about to
 - Better: for a `mod.rs`, keep every existing `pub mod` and `pub use` line that the generator did not emit (and that is not a duplicate), appended inside the file's trailing CUSTOM zone, so the merge cannot lose a declaration.
 - Add tests: a hand `pub mod x;` after the last END marker produces a warning (and, with the better option, survives).
 - Related: the warning's hint (`write.rs` line 356) shows only a `// <<< CUSTOM CODE START >>>` line; it should show a complete pair that the merge honours, for example `// <<< CUSTOM` ... `// END CUSTOM`.
+
+## Resolution
+
+Fixed in commit `2c2a30c`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- `custom_blocks::mod_rs_declaration_carry::hand_pub_mod_after_last_end_marker_survives_exactly_once`
+- `custom_blocks::mod_rs_declaration_carry::hand_pub_use_outside_markers_survives_with_its_attribute`
+- `custom_blocks::mod_rs_declaration_carry::declaration_the_generator_emits_is_not_duplicated`
+- custom_blocks::unprotected::tests::reports_hand_pub_mod_line_missing_from_generated_text
+- custom_blocks::unprotected::tests::reports_hand_use_line_in_a_non_mod_file

@@ -3,12 +3,12 @@ id: 01M9AHD821XWVG5AYMXRQR8HGP
 number: 2
 title: "A model with a string primary key gets a Uuid assigned in set_entity_id, and its entity and summary DTO mix Uuid and String, so the generated code does not compile"
 type: bug
-status: todo
+status: done
 priority: p2
 reporter: faridlab
 labels: [schema-generator, rust, dto]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -77,3 +77,11 @@ A model keyed by a string compiles. The key is handled by its declared type ever
 - In `generate_persistent_entity_impl`, branch on `get_pk_type`. For `Uuid`, keep the current code. For `String`, write `self.<pk> = id;`. For `Option<Uuid>`, write `self.<pk> = Some(uuid)`. For any other type, parse with `FromStr` or skip with a clear generated comment.
 - In the summary DTO, write `pub id: <pk type>` and fill it with `entity.id().clone()` (or `entity.<pk>` by value) for non-Copy keys.
 - Add a generator test with a string-keyed model that runs the generated Rust through `cargo check` (or at least asserts there is no `Uuid` anywhere in that model's output). Also check the repository, service and handler generators for the same assumption: after this change they should be run against the same model.
+
+## Resolution
+
+Fixed in commit `74eeacc`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- generators::rust::tests::a_string_primary_key_is_set_without_a_uuid_parse
+- generators::dto::tests::a_string_primary_key_types_the_summary_id_as_a_string
+- generators::handler::tests::a_string_keyed_audited_model_reads_its_history_key_as_text

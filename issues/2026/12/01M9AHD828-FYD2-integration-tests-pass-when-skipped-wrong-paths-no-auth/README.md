@@ -3,12 +3,12 @@ id: 01M9AHD828FYD296PD6WA7P87R
 number: 9
 title: "Generated integration tests count a skipped run as a pass, call paths without the module segment, and send no credentials, so they prove nothing"
 type: bug
-status: todo
+status: done
 priority: p3
 reporter: faridlab
 labels: [schema-generator, tests, integration-test]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -60,3 +60,11 @@ All in `src/generators/integration_test.rs`:
 - Build the base path with `crate::generators::openapi::mount_segment(model.schema.as_deref())` in `generate_entity_test` and in the `entity_paths` map, so the three outputs agree.
 - In `ApiTest`, read `API_TOKEN` once and add `Authorization: Bearer <token>` in `send`.
 - Add a test that a generated suite for a model in schema `organization` contains `/api/v1/organization/` and no `SKIPPED` success path.
+
+## Resolution
+
+Fixed in commit `e2ad482`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- generators::integration_test::tests::suite_paths_carry_the_schema_segment_like_the_openapi_document
+- generators::integration_test::tests::a_skip_is_never_reported_as_a_success
+- generators::integration_test::tests::the_harness_sends_a_bearer_token_from_api_token

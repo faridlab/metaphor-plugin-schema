@@ -3,12 +3,12 @@ id: 01M9AHD827SAZ9SY6PWJTVWMAB
 number: 8
 title: "The config YAML merge strips comments and the quotes around ${...} placeholders, so an unset variable becomes YAML null, and it adds settings the app never reads"
 type: bug
-status: todo
+status: done
 priority: p2
 reporter: faridlab
 labels: [schema-generator, config, merge]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -52,3 +52,10 @@ A merge of a hand-edited config file never removes comments, never changes how a
 - Emit placeholders quoted in the templates (`"${DATABASE_URL}"`), so a freshly generated file is also safe when a variable is unset.
 - Make the extra sections (`grpc_port`, `tracing`, `metrics`) opt-in: only emit them when the schema's generator config enables them, and give `OTEL_EXPORTER_OTLP_ENDPOINT` a default (`${OTEL_EXPORTER_OTLP_ENDPOINT:}`) wherever it is emitted.
 - Tests: a file with comments and quoted placeholders round-trips unchanged when the generated template has no new keys; a new key is appended without touching existing lines.
+
+## Resolution
+
+Fixed in commit `b8882e8`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- merge::yaml_config tests: merge_without_new_keys_keeps_the_file_byte_for_byte, merge_inserts_a_missing_nested_key_without_touching_existing_lines, merge_appends_a_missing_top_level_key_at_the_end, merge_matches_the_child_indentation_of_the_existing_mapping, merge_leaves_an_unparseable_file_unchanged, merge_leaves_a_file_with_a_flow_mapping_unchanged
+- generators::config tests: config_templates_quote_placeholders_and_emit_no_unread_sections, grpc_port_is_emitted_when_the_module_opts_into_grpc

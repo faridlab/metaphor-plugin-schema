@@ -3,12 +3,12 @@ id: 01M9AHD824YZGXH3FR48HS6WQM
 number: 5
 title: "bump_timestamp treats a migration version as a clock time, so a version whose hour is over 23 is returned unchanged and every new migration reuses the newest existing version"
 type: bug
-status: todo
+status: done
 priority: p2
 reporter: faridlab
 labels: [schema-generator, migrations, stabilizer]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -49,3 +49,11 @@ A new migration always gets a version strictly greater than every version on dis
 - Keep the clock path only if second-rollover tidiness matters (`...59` to `...00` of the next minute), and fall back to numeric `+1` when the clock parse fails.
 - Make the failure loud: if the result is not strictly greater than the input, return a typed error from the stabilizer instead of continuing, and never hand out one version twice in a run.
 - Add tests with an hour over 23 (`20261210500100`), a minute or second over 59, and a run that assigns several new versions in a row.
+
+## Resolution
+
+Fixed in commit `623ef30`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- commands::schema::generate::stabilize::tests::bump_counts_up_when_the_version_is_not_a_clock_time
+- commands::schema::generate::stabilize::tests::new_migrations_follow_a_hand_numbered_version_that_is_not_a_clock_time
+- commands::schema::generate::stabilize::tests::a_new_migration_with_no_later_version_left_is_an_error

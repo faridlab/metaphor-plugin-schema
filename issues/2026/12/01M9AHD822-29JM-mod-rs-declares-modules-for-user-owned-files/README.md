@@ -3,12 +3,12 @@ id: 01M9AHD82229JMQMNTF38C9TYV
 number: 3
 title: "Generated mod.rs files declare and re-export modules for user_owned files the generator did not write, causing duplicate modules and imports of items the hand files do not define"
 type: bug
-status: todo
+status: done
 priority: p2
 reporter: faridlab
 labels: [schema-generator, rust, user-owned, mod-wiring]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -69,3 +69,11 @@ A model whose file for a layer is `user_owned` gets no generated declaration and
 - In each index generator, skip the `pub mod` and `pub use` lines for models in that layer's set.
 - As a safety net, after merging a CUSTOM block into a generated index, drop an exact duplicate `pub mod <name>;` line, and print a warning for it.
 - Add a test: a model with a user-owned repository file produces an index with no line naming that module.
+
+## Resolution
+
+Fixed in commit `23f0841`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- a_hand_owned_model_file_gets_no_line_in_the_index (repository_trait, repository, handler, dto)
+- commands::schema::generate::write::tests::a_mod_declared_by_the_index_and_its_custom_block_is_written_once
+- commands::schema::generate::load::tests::the_hand_owned_sets_are_filled_from_user_owned

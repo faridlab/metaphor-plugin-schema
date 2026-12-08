@@ -3,12 +3,12 @@ id: 01M9AHD82612857JEBMM98KM51
 number: 7
 title: "Generated audit-trigger migrations re-create triggers that hand-written migrations already define, and widen deliberately narrower ones; the stabilizer should skip them as it already does for tables"
 type: bug
-status: todo
+status: done
 priority: p2
 reporter: faridlab
 labels: [schema-generator, migrations, stabilizer, audit]
 created: 2026-12-08T09:58:00Z
-updated: 2026-12-08T09:58:00Z
+updated: 2026-12-08T18:00:00Z
 ---
 
 Found in v0.44.2 while regenerating a consumer service in full.
@@ -54,3 +54,10 @@ If a hand-written migration already creates a trigger of the same name on the sa
 - Make the generated up safe on its own: replace `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER` with a guarded block that creates the trigger only when `pg_trigger` has no trigger of that name on the table. A re-run then never rewrites an existing definition.
 - Optionally compare the event list of the hand trigger with the generated one and warn when the hand one is narrower.
 - Tests: hand migration with the same trigger name leads to the generated pair being dropped; a hand trigger with a different event list leads to the same drop plus a warning.
+
+## Resolution
+
+Fixed in commit `12dea6b`, released in 0.44.3. Tests that fail on the old code and pass with the fix:
+
+- commands::schema::generate::stabilize::tests::audit_trigger_a_hand_written_migration_defines_is_not_generated_again
+- commands::schema::migrations::tests::build_migration_index_records_hand_written_triggers
