@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.44.4] - 2026-12-08
+
 ### Added
 
 - **Generated Rust is written rustfmt-clean.** `schema generate` formats every `.rs` file it writes
@@ -18,6 +20,21 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
   without regenerating them, so a consumer can format files an older generator wrote without picking
   up template drift. It never touches `user_owned` or other hand-written files. `--check` writes
   nothing and exits non-zero when a file would change.
+
+### Changed
+
+- **Generated Rust passes `cargo clippy -- -W clippy::pedantic`.** The entity, enum, typed id, builder,
+  DTO, handler, route, app-state, versioning, repository, repository-trait, service, event, export,
+  module and integration-test generators no longer emit pedantic findings (reelay-service's generated
+  code went from about 1,560 findings to none). Behaviour, serde names, SQL, routes, signatures and the
+  error envelope are unchanged.
+- **Every `#[allow]` the generator emits carries `reason = "..."`.**
+
+### Fixed
+
+- A module name with a hyphen produced a routes function name that did not compile; it is now a valid
+  identifier.
+- Pagination offsets are computed in `u64`, so a huge page number no longer overflows.
 
 ## [0.44.3] - 2026-12-08
 
