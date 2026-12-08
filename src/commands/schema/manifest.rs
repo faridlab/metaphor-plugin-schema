@@ -24,6 +24,11 @@ struct CodegenManifest {
     user_owned: Vec<String>,
     #[serde(default)]
     openapi_vendor: Option<OpenapiVendor>,
+    /// The path prefix the app nests the module's generated CRUD routes under, when the app
+    /// mounts them itself rather than through the generated routes composer (`""` for the
+    /// router's root, `/api` for a prefix). Absent: the composer's `/api/v1/<schema segment>`.
+    #[serde(default)]
+    crud_mount: Option<String>,
 }
 
 /// `openapi_vendor` section of `metaphor.codegen.yaml`. Declares where a consumer
@@ -59,6 +64,31 @@ pub(super) fn load_openapi_vendor(output_dir: &Path) -> Result<Option<OpenapiVen
     let manifest: CodegenManifest = serde_yaml::from_str(&raw)
         .with_context(|| format!("Failed to parse {}", manifest_path.display()))?;
     Ok(manifest.openapi_vendor)
+}
+
+/// Load `crud_mount` from `metaphor.codegen.yaml` in `output_dir`, or `None` when the manifest
+/// or the key is absent. A prefix must be empty or start with `/`, and must not end with `/`,
+/// so a suite path built as `<prefix>/<collection>` is always a well-formed route.
+pub(super) fn load_crud_mount(output_dir: &Path) -> Result<Option<String>> {
+    let manifest_path = output_dir.join("metaphor.codegen.yaml");
+    if !manifest_path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("Failed to read {}", manifest_path.display()))?;
+    let manifest: CodegenManifest = serde_yaml::from_str(&raw)
+        .with_context(|| format!("Failed to parse {}", manifest_path.display()))?;
+    match manifest.crud_mount {
+        Some(prefix)
+            if !prefix.is_empty() && (!prefix.starts_with('/') || prefix.ends_with('/')) =>
+        {
+            anyhow::bail!(
+                "crud_mount in {} must be \"\" or a path like \"/api\" (leading `/`, no trailing `/`), got {prefix:?}",
+                manifest_path.display()
+            )
+        }
+        prefix => Ok(prefix),
+    }
 }
 
 /// Every extension file (`<name>.ext.rs`, ADR-0031) is user-owned.
@@ -98,4 +128,38 @@ pub(super) fn load_user_owned_globs(output_dir: &Path) -> Result<GlobSet> {
     builder
         .build()
         .with_context(|| "Failed to compile user_owned glob set")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(body: &str) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("metaphor.codegen.yaml"), body).unwrap();
+        root
+    }
+
+    /// `crud_mount` is optional: absent means the composer's own mount, `""` the router root,
+    /// and a prefix with a trailing slash or no leading one is refused.
+    #[test]
+    fn crud_mount_is_read_and_checked() {
+        let none = manifest("user_owned:\n  - \"src/main.rs\"\n");
+        assert_eq!(load_crud_mount(none.path()).unwrap(), None);
+        let root = manifest("crud_mount: \"\"\n");
+        assert_eq!(load_crud_mount(root.path()).unwrap(), Some(String::new()));
+        let api = manifest("crud_mount: \"/api\"\n");
+        assert_eq!(
+            load_crud_mount(api.path()).unwrap(),
+            Some("/api".to_string())
+        );
+        for bad in ["api", "/api/"] {
+            let dir = manifest(&format!("crud_mount: \"{bad}\"\n"));
+            assert!(load_crud_mount(dir.path()).is_err(), "{bad}");
+        }
+        assert_eq!(
+            load_crud_mount(tempfile::tempdir().unwrap().path()).unwrap(),
+            None
+        );
+    }
 }
