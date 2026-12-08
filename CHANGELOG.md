@@ -7,6 +7,21 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Fixed
+
+- **A generated handler's error enum no longer echoes database or internal error text, and answers
+  a database outage 503.** The `IntoResponse` of `<Model>Error` put `self.to_string()` (the
+  repository's sentence: SQL, table names, driver text) in the body of its `Database` and
+  `Internal` variants and answered both 500. Those two now log the detail and answer a JSON 500
+  `{"success": false, "error": {"code": "internal", "message": "the request could not be completed"}}`.
+  A new `Unavailable` variant, built from `RepositoryError::Unavailable`, answers a JSON 503
+  `{"success": false, "error": {"code": "unavailable", ...}}` so a client retries. The variants
+  that blame the caller (`NotFound`, `Validation`, the hook-rule variants) are unchanged. The
+  `<MODEL>_DATABASE_ERROR` and `<MODEL>_INTERNAL_ERROR` codes are gone. The nested history route of
+  an `@audited` model now answers every database outage 503 (it answered only a pool timeout or
+  close). Needs a backbone-core release with `RepositoryError::Unavailable`; a consumer regenerates
+  its handlers after updating it.
+
 ## [0.44.1] - 2026-12-05
 
 ### Fixed

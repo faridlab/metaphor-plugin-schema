@@ -232,7 +232,7 @@ impl HandlerGenerator {
         // CrudService implementation
         // Collect domain-specific error codes from hook rules (deduplicated by code)
         // Skip codes that would collide with base error variants
-        let reserved_variants = ["NotFound", "Validation", "Database", "Internal"];
+        let reserved_variants = ["NotFound", "Validation", "Database", "Unavailable", "Internal"];
         let domain_rules: Vec<(&str, &str)> = {
             let mut seen = std::collections::HashSet::new();
             hook.map(|h| {
@@ -262,6 +262,9 @@ impl HandlerGenerator {
         writeln!(output, "    Validation(String),").unwrap();
         writeln!(output, "    #[error(\"Database error: {{0}}\")]").unwrap();
         writeln!(output, "    Database(String),").unwrap();
+        // The database could not answer (connection lost, pool exhausted, server
+        // shutting down): a client may retry, so it is a 503 and not a fault.
+        output.push_str("    #[error(\"Database unavailable: {0}\")]\n    Unavailable(String),\n");
         writeln!(output, "    #[error(\"Internal error: {{0}}\")]").unwrap();
         writeln!(output, "    Internal(String),").unwrap();
 
@@ -300,6 +303,11 @@ impl HandlerGenerator {
             "            ServiceError::AlreadyExists(ref msg) => Self::Validation(msg.clone()),"
         )
         .unwrap();
+        // The repository error carries whether the database could not answer; the
+        // sentence is kept for the log only (see the IntoResponse below).
+        output.push_str(
+            "            ServiceError::Repository(backbone_core::RepositoryError::Unavailable(ref msg)) => Self::Unavailable(msg.clone()),\n",
+        );
         writeln!(
             output,
             "            ServiceError::Repository(ref e) => Self::Database(e.to_string()),"
@@ -339,7 +347,20 @@ impl HandlerGenerator {
         writeln!(output, "        use axum::http::StatusCode;").unwrap();
         writeln!(output, "        use axum::Json;").unwrap();
         writeln!(output).unwrap();
-        writeln!(output, "        let (status, code) = match &self {{").unwrap();
+        // A fault of the database or the service is answered without its text: the
+        // sentence can carry SQL, table names and driver messages. It goes to the log.
+        // The log line carries the handler's module path, which names the model.
+        output.push_str(
+            r#"        fn fault(status: StatusCode, code: &str, message: &str, detail: &str) -> axum::response::Response {{
+            tracing::error!(error = %detail, code, "request failed");
+            axum::response::IntoResponse::into_response((status, Json(serde_json::json!({ "success": false, "error": { "code": code, "message": message } }))))
+        }
+
+        let (status, code) = match &self {
+            Self::Unavailable(detail) => return fault(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "please try again in a moment", detail),
+            Self::Database(detail) | Self::Internal(detail) => return fault(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the request could not be completed", detail),
+"#,
+        );
         writeln!(
             output,
             "            Self::NotFound(_) => (StatusCode::NOT_FOUND, \"{}_NOT_FOUND\"),",
@@ -347,8 +368,6 @@ impl HandlerGenerator {
         )
         .unwrap();
         writeln!(output, "            Self::Validation(_) => (StatusCode::BAD_REQUEST, \"{}_VALIDATION_ERROR\"),", model_upper).unwrap();
-        writeln!(output, "            Self::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, \"{}_DATABASE_ERROR\"),", model_upper).unwrap();
-        writeln!(output, "            Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, \"{}_INTERNAL_ERROR\"),", model_upper).unwrap();
 
         // Domain-specific error variants → 422 Unprocessable Entity
         for (code, _message) in &domain_rules {
@@ -538,16 +557,18 @@ pub async fn {snake}_history(
     }}
 }}
 
-/// The answer to a trail read that failed: a pool that cannot hand out a
-/// connection is the service being unavailable, anything else a failed read.
+/// The answer to a trail read that failed: a database that cannot answer (a pool
+/// that cannot hand out a connection, a lost connection, a server shutting down)
+/// is the service being unavailable, anything else a failed read.
 /// The database's own sentence is logged, never sent.
 fn {snake}_history_failure(e: sqlx::Error) -> axum::response::Response {{
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     tracing::error!(target: "backbone::history", error = %e, "history read failed");
-    let (status, error) = match e {{
-        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => (StatusCode::SERVICE_UNAVAILABLE, "history_pool_unavailable"),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "history_read"),
+    let (status, error) = if backbone_orm::db_fault::is_unavailable(&e) {{
+        (StatusCode::SERVICE_UNAVAILABLE, "history_pool_unavailable")
+    }} else {{
+        (StatusCode::INTERNAL_SERVER_ERROR, "history_read")
     }};
     (status, axum::Json(serde_json::json!({{ "error": error }}))).into_response()
 }}
@@ -1716,6 +1737,79 @@ mod tests {
         });
 
         ResolvedSchema { schema }
+    }
+
+    fn render_error_types(hook: Option<&Hook>) -> String {
+        let model = Model { name: "Payout".into(), ..Default::default() };
+        let mut out = String::new();
+        let written = HandlerGenerator::new().write_error_types(&mut out, &model, hook);
+        assert!(written.is_ok());
+        out
+    }
+
+    /// The error enum's response never carries the database's or the service's text: a
+    /// fault is logged and answered with a fixed sentence under a stable code.
+    #[test]
+    fn the_error_enum_never_echoes_a_database_or_internal_message() {
+        let out = render_error_types(None);
+        // The old template put `self.to_string()` (the cause) in the body of every variant,
+        // the faults included, and coded a database fault `<MODEL>_DATABASE_ERROR`.
+        assert!(!out.contains("PAYOUT_DATABASE_ERROR") && !out.contains("PAYOUT_INTERNAL_ERROR"), "{out}");
+        assert!(
+            out.contains("Self::Database(detail) | Self::Internal(detail) => return fault(StatusCode::INTERNAL_SERVER_ERROR, \"internal\", \"the request could not be completed\", detail),"),
+            "{out}"
+        );
+        // The detail reaches the log only: `fault` formats it into `tracing::error!`, and
+        // the response body is built from the fixed `code` and `message` arguments.
+        assert!(out.contains("tracing::error!(error = %detail, code, \"request failed\");"), "{out}");
+        assert!(out.contains("\"error\": { \"code\": code, \"message\": message }"), "{out}");
+        assert!(!out.contains("message\": detail"), "{out}");
+        // A client fault keeps its sentence: the caller needs it to fix the request.
+        assert!(out.contains("Self::NotFound(_) => (StatusCode::NOT_FOUND, \"PAYOUT_NOT_FOUND\"),"), "{out}");
+        assert!(out.contains("Self::Validation(_) => (StatusCode::BAD_REQUEST, \"PAYOUT_VALIDATION_ERROR\"),"), "{out}");
+    }
+
+    /// A database that cannot answer is a 503 `unavailable` the client may retry, never a
+    /// plain 500, and the repository error says so by its type, not by its text.
+    #[test]
+    fn the_error_enum_answers_an_outage_with_503() {
+        let out = render_error_types(None);
+        assert!(out.contains("    Unavailable(String),"), "{out}");
+        assert!(
+            out.contains("Self::Unavailable(detail) => return fault(StatusCode::SERVICE_UNAVAILABLE, \"unavailable\", \"please try again in a moment\", detail),"),
+            "{out}"
+        );
+        // Matched on the type, before the catch-all repository arm that makes a `Database`.
+        let unavailable = out.find("ServiceError::Repository(backbone_core::RepositoryError::Unavailable(ref msg)) => Self::Unavailable(msg.clone()),");
+        let database = out.find("ServiceError::Repository(ref e) => Self::Database(e.to_string()),");
+        assert!(unavailable.is_some() && unavailable < database, "{out}");
+    }
+
+    /// A hook rule coded like a base variant must not redefine it (a second `Unavailable`
+    /// would not compile).
+    #[test]
+    fn a_hook_rule_coded_unavailable_does_not_collide_with_the_base_variant() {
+        let mut hook = Hook::new("Payout", "Payout");
+        hook.rules.push(crate::ast::hook::Rule {
+            name: "r".into(),
+            message: "no".into(),
+            code: Some("UNAVAILABLE".into()),
+            ..Default::default()
+        });
+        let out = render_error_types(Some(&hook));
+        assert_eq!(out.matches("    Unavailable(String),").count(), 1, "{out}");
+    }
+
+    /// The history route answers every way the database can fail to answer with 503, not
+    /// only a pool that timed out, and names no cause in the body.
+    #[test]
+    fn the_history_failure_answers_every_outage_with_503() {
+        let mut out = String::new();
+        HandlerGenerator::new()
+            .write_history_route(&mut out, &Model { name: "Ledger".into(), attributes: vec![crate::ast::Attribute::new("audited")], ..Default::default() });
+        assert!(out.contains("backbone_orm::db_fault::is_unavailable(&e)"), "{out}");
+        assert!(!out.contains("sqlx::Error::PoolTimedOut"), "a pool timeout is only one of the outages: {out}");
+        assert!(out.contains("(StatusCode::SERVICE_UNAVAILABLE, \"history_pool_unavailable\")"), "{out}");
     }
 
     #[test]
