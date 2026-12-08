@@ -42,6 +42,8 @@ pub(super) fn execute_diff(module: &str, base: &str) -> Result<()> {
     let generated = generate_all_with_options(&resolved, &targets, &GenerationOptions::default())?;
 
     let output_dir = schema_path.parent().unwrap_or(&schema_path).to_path_buf();
+    // Generation writes Rust rustfmt-formatted, so a formatted file on disk is not a change.
+    let formatter = super::rustfmt::RustFormatter::for_root(&output_dir);
 
     println!();
     let mut changes = 0;
@@ -57,7 +59,13 @@ pub(super) fn execute_diff(module: &str, base: &str) -> Result<()> {
 
         let existing_content = fs::read_to_string(&full_path).unwrap_or_default();
 
-        if existing_content != *new_content {
+        let is_rs = full_path.extension().is_some_and(|e| e == "rs");
+        let formatted_same = is_rs
+            && existing_content != *new_content
+            && formatter
+                .format(new_content)
+                .is_ok_and(|f| f == existing_content);
+        if existing_content != *new_content && !formatted_same {
             println!("  {} {}", "Modified:".yellow(), full_path.display());
 
             let old_lines = existing_content.lines().count();

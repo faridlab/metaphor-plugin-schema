@@ -15,6 +15,7 @@ mod openapi_collect;
 mod parse;
 mod permissions_check;
 mod rules;
+mod rustfmt;
 mod tenancy;
 mod triggers_check;
 mod workflows_check;
