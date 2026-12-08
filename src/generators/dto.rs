@@ -542,7 +542,7 @@ impl DtoGenerator {
         .unwrap();
         writeln!(output, "#[serde(rename_all = \"camelCase\")]").unwrap();
         writeln!(output, "pub struct {}SummaryDto {{", model.name).unwrap();
-        writeln!(output, "    pub id: Uuid,").unwrap();
+        writeln!(output, "    pub id: {},", self.summary_id_type(model)).unwrap();
 
         // Include first few important fields for summary
         let summary_fields: Vec<&Field> = model
@@ -615,13 +615,16 @@ impl DtoGenerator {
             .unwrap();
         }
         writeln!(output, "        Self {{").unwrap();
-        // Use the actual primary key field if `id` field exists, otherwise use *entity.id()
-        let has_id_field = model.fields.iter().any(|f| f.name == "id");
-        if has_id_field {
-            writeln!(output, "            id: entity.id,").unwrap();
+        // Use the actual primary key field if `id` field exists, otherwise the entity's `id()`
+        // accessor, which lends the key: a Copy key is read out, any other key is cloned.
+        let id_value = if model.fields.iter().any(|f| f.name == "id") {
+            "entity.id"
+        } else if is_copy_type(&self.summary_id_type(model)) {
+            "*entity.id()"
         } else {
-            writeln!(output, "            id: *entity.id(),").unwrap();
-        }
+            "entity.id().clone()"
+        };
+        writeln!(output, "            id: {id_value},").unwrap();
 
         // Use the same filter as the struct generator (always exclude "id") for consistency
         let summary_fields: Vec<&Field> = model
@@ -663,7 +666,12 @@ impl DtoGenerator {
         writeln!(output, "        Self {{").unwrap();
         for field in &model.fields {
             if field.name == "id" {
-                writeln!(output, "            id: Uuid::new_v4(),").unwrap();
+                writeln!(
+                    output,
+                    "            id: {},",
+                    new_key_value(&self.field_to_dto_type(field))
+                )
+                .unwrap();
             } else if field.name == "created_at" {
                 if self.is_field_optional(model, "created_at") {
                     writeln!(output, "            created_at: Some(Utc::now()),").unwrap();
@@ -843,6 +851,25 @@ impl DtoGenerator {
 
     fn is_auto_field(&self, name: &str) -> bool {
         is_auto_field(name)
+    }
+
+    /// The summary's `id` type: the type of a field literally named `id` (the summary moves
+    /// it), otherwise the primary key's type as the entity's `id()` accessor lends it, with
+    /// any `Option` taken off. A model with no declared key keeps the default `Uuid`.
+    fn summary_id_type(&self, model: &Model) -> String {
+        let key = model
+            .fields
+            .iter()
+            .find(|f| f.name == "id")
+            .or_else(|| model.fields.iter().find(|f| f.is_primary_key()));
+        match key {
+            Some(field) if field.name == "id" => self.field_to_dto_type(field),
+            Some(field) => match &field.type_ref {
+                TypeRef::Optional(inner) => self.type_ref_to_rust(inner),
+                _ => self.field_to_dto_type(field),
+            },
+            None => "Uuid".to_string(),
+        }
     }
 
     /// Fields marked `@exclude_from_dto` (synonyms: `@readonly`, `@no_input`) are omitted from
@@ -1229,6 +1256,37 @@ impl Generator for DtoGenerator {
 /// Columns the server fills on every write, absent from every write DTO.
 fn is_auto_field(name: &str) -> bool {
     matches!(name, "id" | "created_at" | "updated_at" | "deleted_at" | "metadata")
+}
+
+/// Whether a generated Rust type is `Copy`, so a borrowed value of it is read out with `*`
+/// rather than cloned (a clone of a Copy value is a lint in the generated crate).
+fn is_copy_type(rust_type: &str) -> bool {
+    matches!(
+        rust_type,
+        "Uuid"
+            | "bool"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "f32"
+            | "f64"
+    )
+}
+
+/// The value a Create conversion gives a server-filled `id` field of `rust_type`: a fresh
+/// Uuid in the shape the field declares, or the type's default for any other key type.
+fn new_key_value(rust_type: &str) -> &'static str {
+    match rust_type {
+        "Uuid" => "Uuid::new_v4()",
+        "Option<Uuid>" => "Some(Uuid::new_v4())",
+        "String" => "Uuid::new_v4().to_string()",
+        _ => "Default::default()",
+    }
 }
 
 /// Fields marked `@exclude_from_dto` (or `@readonly`, `@no_input`): absent from every write DTO.
@@ -1858,5 +1916,30 @@ mod tests {
         assert!(mod_file.contains("pub struct PaginationParams"));
         assert!(mod_file.contains("pub struct ApiResponse<T>"));
         assert!(mod_file.contains("pub struct ApiError"));
+    }
+
+    /// A model keyed by a string carries that key in its summary as a string: a summary typed
+    /// `Uuid` and filled from the entity's `&String` key did not compile.
+    #[test]
+    fn a_string_primary_key_types_the_summary_id_as_a_string() {
+        let yaml = "models:\n  - name: ConsentText\n    collection: consent_texts\n    fields:\n      version_id:\n        type: string\n        attributes: [\"@id\", \"@max(64)\"]\n      body:\n        type: string\n        attributes: [\"@required\"]\n";
+        let mut schema = ModuleSchema::new("consent");
+        schema.models = crate::parser::yaml_parser::parse_model_yaml_str(yaml)
+            .unwrap()
+            .into_models()
+            .unwrap();
+        let out = DtoGenerator::new()
+            .generate(&ResolvedSchema { schema })
+            .unwrap();
+        let dto = &out.files[&std::path::PathBuf::from("src/presentation/dto/consent_text_dto.rs")];
+        let summary = &dto[dto.find("pub struct ConsentTextSummaryDto").unwrap()..];
+        let summary = &summary[..summary.find("\n}").unwrap()];
+        assert!(summary.contains("pub id: String,"), "{summary}");
+        let from = &dto[dto
+            .find("impl From<ConsentText> for ConsentTextSummaryDto")
+            .unwrap()..];
+        let from = &from[..from.find("\n}").unwrap()];
+        assert!(from.contains("id: entity.id().clone(),"), "{from}");
+        assert!(!from.contains("*entity.id()"), "{from}");
     }
 }

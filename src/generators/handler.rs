@@ -427,6 +427,13 @@ impl HandlerGenerator {
         let plural = model.collection_name();
         let sql_list = "SELECT action, actor, changed, reason, occurred_at, txid, ROW_NUMBER() OVER (ORDER BY occurred_at, txid) AS position, COUNT(*) OVER () AS total FROM auditlog.audit_trails WHERE subject_type = $1 AND subject_id = $2 ORDER BY occurred_at DESC, txid DESC";
         let sql_as_of = "SELECT action, changed, occurred_at FROM auditlog.audit_trails WHERE subject_type = $1 AND subject_id = $2 AND occurred_at <= $3 ORDER BY occurred_at ASC, txid ASC";
+        // The trail stores the subject's key as text. A model keyed by text (a version label)
+        // takes its key from the path as is; a Uuid key is parsed, so a malformed one is a 400.
+        let key_is_text = model
+            .fields
+            .iter()
+            .find(|f| f.is_primary_key())
+            .is_some_and(|f| matches!(&f.type_ref, crate::ast::TypeRef::Primitive(p) if p.rust_type() == "String"));
         let code = format!(
             r#"/// Query parameters of the nested subject-history route.
 #[derive(serde::Deserialize)]
@@ -443,14 +450,14 @@ pub struct {Model}HistoryQuery {{
 /// still resolve history: the trail outlives the row (no FK, by contract).
 pub async fn {snake}_history(
     axum::extract::State(pool): axum::extract::State<sqlx::PgPool>,
-    axum::extract::Path(id): axum::extract::Path<uuid::Uuid>,
+    axum::extract::Path(id): axum::extract::Path<{key_type}>,
     axum::extract::Query(q): axum::extract::Query<{Model}HistoryQuery>,
 ) -> axum::response::Response {{
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use serde_json::json;
     use sqlx::Row;
-    let subject_id = id.to_string();
+    let subject_id = {subject_id};
     // Trail reads fence like business reads (ADR-0029 decorator): they ride the
     // request's own connection, which already carries the fence variables. A
     // connection opened here would not: the scope binds only inside a
@@ -590,6 +597,8 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
             plural = plural,
             sql_list = sql_list,
             sql_as_of = sql_as_of,
+            key_type = if key_is_text { "String" } else { "uuid::Uuid" },
+            subject_id = if key_is_text { "id" } else { "id.to_string()" },
         );
         for line in code.lines() {
             writeln!(output, "{}", line).unwrap();
@@ -1830,6 +1839,32 @@ mod tests {
         assert!(out.contains("backbone_orm::db_fault::is_unavailable(&e)"), "{out}");
         assert!(!out.contains("sqlx::Error::PoolTimedOut"), "a pool timeout is only one of the outages: {out}");
         assert!(out.contains("(StatusCode::SERVICE_UNAVAILABLE, \"history_pool_unavailable\")"), "{out}");
+    }
+
+    /// A model keyed by text takes its history key from the path as text: a `Path<Uuid>`
+    /// rejected every key of a model whose key is a version label.
+    #[test]
+    fn a_string_keyed_audited_model_reads_its_history_key_as_text() {
+        let mut schema = create_test_schema();
+        schema.schema.models.push(Model {
+            name: "ConsentText".to_string(),
+            attributes: vec![crate::ast::Attribute::new("audited")],
+            fields: vec![Field {
+                name: "version_id".to_string(),
+                type_ref: TypeRef::Primitive(PrimitiveType::String),
+                attributes: vec![crate::ast::Attribute::new("id")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let output = HandlerGenerator::new().generate(&schema).unwrap();
+        let handler =
+            &output.files[&PathBuf::from("src/presentation/http/consent_text_handler.rs")];
+        assert!(
+            handler.contains("axum::extract::Path(id): axum::extract::Path<String>,"),
+            "{handler}"
+        );
+        assert!(!handler.contains("Path<uuid::Uuid>"), "{handler}");
     }
 
     #[test]

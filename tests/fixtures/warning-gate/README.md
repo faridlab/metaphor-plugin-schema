@@ -9,6 +9,8 @@ once compiled with a warning:
   no unreachable fallback arm. It declares no triggers, so the trigger registry is empty.
 - `models/gate_ledger.model.yaml`: a model with no generated routes, so its service
   field is read by nothing generated.
+- `models/gate_consent_text.model.yaml`: a model keyed by a string, so the entity's
+  `set_entity_id`, the summary DTO and the layers that take the key use `String`, not `Uuid`.
 - `hooks/gate_ledger.hook.yaml`: a custom `emit:` the generator can only leave as a
   placeholder, so the event publisher is unused.
 
