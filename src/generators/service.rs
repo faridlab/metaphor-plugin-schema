@@ -126,7 +126,7 @@ impl ServiceGenerator {
         writeln!(output, "    {}Repository,", name).unwrap();
         writeln!(output, ">;").unwrap();
         // A model whose service file is hand-owned gets its guard in a file of its own.
-        if crate::rules::compile::model_has_guard(schema, model) && !schema.hand_owned_services.contains(&model.name) {
+        if crate::rules::compile::model_has_guard(schema, model) && !schema.hand_owned.services.contains(&model.name) {
             output.push_str(&Self::guard_items(schema, model));
         }
         writeln!(output).unwrap();
@@ -218,7 +218,7 @@ impl Generator for ServiceGenerator {
             if let Some(triggers) = super::triggers::trait_file(&schema.schema, model) {
                 output.add_file(PathBuf::from(format!("src/application/triggers/{model_snake}_triggers.rs")), triggers);
             }
-            if schema.schema.hand_owned_services.contains(&model.name)
+            if schema.schema.hand_owned.services.contains(&model.name)
                 && crate::rules::compile::model_has_guard(&schema.schema, model)
             {
                 output.add_file(
@@ -335,7 +335,7 @@ impl Generator for ServiceGenerator {
                         continue;
                     }
                     let snake = to_snake_case(&model.name);
-                    if schema.schema.hand_owned_services.contains(&model.name) {
+                    if schema.schema.hand_owned.services.contains(&model.name) {
                         writeln!(mod_content, "pub mod {snake}_row_rules;").unwrap();
                         writeln!(mod_content, "pub use {snake}_row_rules::{}RowRules;", model.name).unwrap();
                     } else {
@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn a_hand_owned_service_gets_its_guard_in_a_file_of_its_own() {
         let mut resolved = schema_with_rules();
-        resolved.schema.hand_owned_services.insert("Order".into());
+        resolved.schema.hand_owned.services.insert("Order".into());
         let output = ServiceGenerator::new().generate(&resolved).unwrap();
         let guard = &output.files[&PathBuf::from("src/application/service/order_row_rules.rs")];
         assert!(guard.contains("pub struct OrderRowRules;") && guard.contains("use crate::domain::entity::Order;"), "{guard}");

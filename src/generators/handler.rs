@@ -1382,12 +1382,15 @@ impl Generator for HandlerGenerator {
             .filter(|m| m.has_attribute("audited"))
             .map(|m| m.name.clone())
             .collect();
-        let model_names: Vec<String> = schema
+        // The models the parent mod.rs names: a hand-owned handler file is declared by its owner.
+        let hand_owned = &schema.schema.hand_owned.handlers;
+        let indexed: Vec<&Model> = schema
             .schema
             .models
             .iter()
-            .map(|m| m.name.clone())
+            .filter(|m| !hand_owned.contains(&m.name))
             .collect();
+        let model_names: Vec<&str> = indexed.iter().map(|m| m.name.as_str()).collect();
 
         for model in &schema.schema.models {
             // Find matching hook for this model
@@ -1406,12 +1409,15 @@ impl Generator for HandlerGenerator {
                 );
                 output.add_file(path, content);
 
-                // Create subdirectory mod.rs: src/presentation/http/{model}/mod.rs
-                let sub_mod_path =
-                    PathBuf::from(format!("src/presentation/http/{}/mod.rs", model_snake));
-                let sub_mod_content =
-                    build_subdirectory_mod(&model.name, &format!("{}_handler", model_snake));
-                output.add_file(sub_mod_path, sub_mod_content);
+                // Create subdirectory mod.rs: src/presentation/http/{model}/mod.rs, unless the
+                // owner of a hand-owned handler file declares the folder.
+                if !hand_owned.contains(&model.name) {
+                    let sub_mod_path =
+                        PathBuf::from(format!("src/presentation/http/{}/mod.rs", model_snake));
+                    let sub_mod_content =
+                        build_subdirectory_mod(&model.name, &format!("{}_handler", model_snake));
+                    output.add_file(sub_mod_path, sub_mod_content);
+                }
             } else {
                 // Flat structure (original)
                 let path = PathBuf::from(format!(
@@ -1465,14 +1471,14 @@ impl Generator for HandlerGenerator {
                 writeln!(mod_content, "    create_{}_write_routes,", model_snake).unwrap();
                 writeln!(mod_content, "    {}_permissions,", model_snake).unwrap();
                 // The @audited read surface rides the same export block.
-                if audited.contains(model.as_str()) {
+                if audited.contains(*model) {
                     writeln!(mod_content, "    create_{}_history_route,", model_snake).unwrap();
                 }
                 writeln!(mod_content, "}};").unwrap();
             }
         } else {
             // Flat structure
-            for model in &schema.schema.models {
+            for model in &indexed {
                 let model_snake = to_snake_case(&model.name);
                 writeln!(mod_content, "pub mod {}_handler;", model_snake).unwrap();
             }
@@ -1484,7 +1490,7 @@ impl Generator for HandlerGenerator {
 
             // Re-exports (only route factory functions — services are accessed via module directly)
             writeln!(mod_content, "// Re-exports").unwrap();
-            for model in &schema.schema.models {
+            for model in &indexed {
                 let model_snake = to_snake_case(&model.name);
                 if model.has_attribute("audited") {
                     writeln!(
@@ -2123,5 +2129,25 @@ mod tests {
         assert_eq!(pluralize("bus"), "buses");
         assert_eq!(pluralize("box"), "boxes");
         assert_eq!(pluralize("day"), "days");
+    }
+
+    /// A model whose file of this layer is hand-owned gets no line in the layer's index: a
+    /// generated `pub mod` doubled the hand declaration, and the generated `pub use` named
+    /// items the hand file does not define.
+    #[test]
+    fn a_hand_owned_model_file_gets_no_line_in_the_index() {
+        let mut schema = create_test_schema();
+        let store = crate::ast::Model::new("StoreProfile");
+        schema.schema.models.push(store);
+        let owned = &mut schema.schema.hand_owned.handlers;
+        owned.insert("StoreProfile".into());
+        let output = HandlerGenerator::new().generate(&schema).unwrap();
+        let index = &output.files[&PathBuf::from("src/presentation/http/mod.rs")];
+        assert!(!index.contains("store_profile"), "{index}");
+        assert!(!index.contains("StoreProfile"), "{index}");
+        assert!(
+            index.contains("user_"),
+            "the other models keep their lines: {index}"
+        );
     }
 }

@@ -1026,8 +1026,8 @@ impl DtoGenerator {
         attrs.join(", ")
     }
 
-    /// Generate mod.rs for DTOs
-    fn generate_mod_file(&self, models: &[Model], group_by_domain: bool) -> String {
+    /// Generate mod.rs for DTOs, naming each of `models`.
+    fn generate_mod_file(&self, models: &[&Model], group_by_domain: bool) -> String {
         let mut output = String::new();
 
         writeln!(output, "//! DTOs (Data Transfer Objects)").unwrap();
@@ -1230,7 +1230,7 @@ impl Generator for DtoGenerator {
             output.add_file(path, content);
 
             // Generate subdirectory mod.rs if grouping by domain
-            if self.group_by_domain {
+            if self.group_by_domain && !schema.schema.hand_owned.dtos.contains(&model.name) {
                 let mod_path = PathBuf::from(format!(
                     "src/presentation/dto/{}/mod.rs",
                     to_snake_case(&model.name)
@@ -1241,8 +1241,15 @@ impl Generator for DtoGenerator {
             }
         }
 
-        // Generate mod.rs
-        let mod_content = self.generate_mod_file(&schema.schema.models, self.group_by_domain);
+        // Generate mod.rs. A hand-owned DTO file (and, grouped, its folder) is declared by its
+        // owner, so the index names only the other models.
+        let indexed: Vec<&Model> = schema
+            .schema
+            .models
+            .iter()
+            .filter(|m| !schema.schema.hand_owned.dtos.contains(&m.name))
+            .collect();
+        let mod_content = self.generate_mod_file(&indexed, self.group_by_domain);
         output.add_file(PathBuf::from("src/presentation/dto/mod.rs"), mod_content);
 
         Ok(output)
@@ -1941,5 +1948,25 @@ mod tests {
         let from = &from[..from.find("\n}").unwrap()];
         assert!(from.contains("id: entity.id().clone(),"), "{from}");
         assert!(!from.contains("*entity.id()"), "{from}");
+    }
+
+    /// A model whose file of this layer is hand-owned gets no line in the layer's index: a
+    /// generated `pub mod` doubled the hand declaration, and the generated `pub use` named
+    /// items the hand file does not define.
+    #[test]
+    fn a_hand_owned_model_file_gets_no_line_in_the_index() {
+        let mut schema = create_test_schema();
+        let store = crate::ast::Model::new("StoreProfile");
+        schema.schema.models.push(store);
+        let owned = &mut schema.schema.hand_owned.dtos;
+        owned.insert("StoreProfile".into());
+        let output = DtoGenerator::new().generate(&schema).unwrap();
+        let index = &output.files[&PathBuf::from("src/presentation/dto/mod.rs")];
+        assert!(!index.contains("store_profile"), "{index}");
+        assert!(!index.contains("StoreProfile"), "{index}");
+        assert!(
+            index.contains("user_"),
+            "the other models keep their lines: {index}"
+        );
     }
 }
