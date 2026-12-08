@@ -447,7 +447,7 @@ pub fn model_write_hooks(
          //! its events and the effects of its triggers. Delivery to subscribers is the outbox relay's, at least once."
     )
     .unwrap();
-    writeln!(out, "#[allow(unused_imports)]").unwrap();
+    out.push_str("#[allow(unused_imports, reason = \"a hook uses only the items its triggers and events need\")]\n");
     if has_triggers {
         writeln!(out, "use backbone_core::write_hooks::{{payload_from_row, Change, DeclaredEvent, NotificationRequested, WriteCtx, WriteHooks}};").unwrap();
     } else {
@@ -455,12 +455,12 @@ pub fn model_write_hooks(
     }
     writeln!(
         out,
-        "#[allow(unused_imports)]\nuse backbone_core::{{PersistentEntity, ServiceError, ServiceResult}};"
+        "#[allow(unused_imports, reason = \"only some hooks name these items\")]\nuse backbone_core::{{PersistentEntity, ServiceError, ServiceResult}};"
     )
     .unwrap();
     writeln!(out).unwrap();
     writeln!(out, "use crate::domain::entity::{name};").unwrap();
-    writeln!(out, "#[allow(unused_imports)]").unwrap();
+    out.push_str("#[allow(unused_imports, reason = \"only a model that declares events names this module\")]\n");
     writeln!(out, "use crate::domain::event::declared;").unwrap();
     if has_triggers {
         writeln!(out, "use crate::application::triggers::{name}Triggers;").unwrap();
@@ -470,7 +470,7 @@ pub fn model_write_hooks(
         writeln!(
             out,
             "/// What a condition that reads the writer or the time of the write evaluates against.\n\
-             #[allow(dead_code)]\n\
+             #[allow(dead_code, reason = \"a condition reads only the fields of the context it names\")]\n\
              struct EvalCtx {{\n\
              \x20   actor: Option<String>,\n\
              \x20   at: chrono::DateTime<chrono::Utc>,\n\
@@ -479,7 +479,7 @@ pub fn model_write_hooks(
         .unwrap();
     }
     if has_triggers {
-        writeln!(out, "/// Runs the triggers of {name} and stages its declared events. `triggers` is the hand-written half (`{name}TriggersImpl`).").unwrap();
+        writeln!(out, "/// Runs the triggers of `{name}` and stages its declared events. `triggers` is the hand-written half (`{name}TriggersImpl`).").unwrap();
         writeln!(out, "pub struct {name}WriteHooks {{").unwrap();
         writeln!(out, "    triggers: std::sync::Arc<dyn {name}Triggers>,").unwrap();
         writeln!(out, "}}").unwrap();
@@ -500,7 +500,7 @@ pub fn model_write_hooks(
         write!(out, "{}", trig.fires).unwrap();
         writeln!(out, "}}").unwrap();
     } else {
-        writeln!(out, "/// Stages the declared events of {name}.").unwrap();
+        writeln!(out, "/// Stages the declared events of `{name}`.").unwrap();
         writeln!(out, "pub struct {name}WriteHooks;").unwrap();
     }
     writeln!(out).unwrap();
@@ -513,7 +513,7 @@ pub fn model_write_hooks(
         writeln!(out).unwrap();
     }
     if !trig.before.is_empty() {
-        writeln!(out, "    #[allow(unused_variables, unused_assignments)]").unwrap();
+        out.push_str("    #[allow(unused_variables, unused_assignments, reason = \"a hook binds the write and the change even when no trigger reads them\")]\n");
         writeln!(
             out,
             "    async fn before(&self, write: &WriteCtx, change: &mut Change<'_, {name}>) -> ServiceResult<()> {{"
@@ -551,7 +551,7 @@ pub fn model_write_hooks(
         writeln!(out).unwrap();
     }
     if has_triggers {
-        writeln!(out, "    #[allow(unused_variables, unused_assignments)]").unwrap();
+        out.push_str("    #[allow(unused_variables, unused_assignments, reason = \"a hook binds the write and the change even when no trigger reads them\")]\n");
     }
     writeln!(
         out,
@@ -736,6 +736,21 @@ mod tests {
             !hooks.contains("EvalCtx"),
             "no condition reads the writer or the time"
         );
+    }
+
+    #[test]
+    fn every_allow_the_write_hooks_emit_says_why() {
+        let s = schema(HOOK);
+        let hooks = model_write_hooks(&s, &s.models[0], &HashSet::new())
+            .expect("a model with staged events");
+        let allows: Vec<&str> = hooks.lines().filter(|l| l.contains("allow(")).collect();
+        assert!(!allows.is_empty(), "{hooks}");
+        for line in allows {
+            assert!(
+                line.contains("reason = "),
+                "an allow without a reason: {line}"
+            );
+        }
     }
 
     #[test]

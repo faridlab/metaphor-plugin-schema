@@ -592,7 +592,7 @@ pub fn render_guard(
     let name = &model.name;
     let mut out = String::new();
     out.push_str(&format!(
-        "\n/// The rules the schema declares for {name}, checked against the row a create or update\n\
+        "\n/// The rules the schema declares for `{name}`, checked against the row a create or update\n\
          /// would store. The generated build attaches it to [`{name}Service`]. A refusing rule's\n\
          /// break answers 422; a rule in shadow is logged under `backbone::write_guard` and the\n\
          /// write goes ahead.\n\

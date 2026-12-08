@@ -43,7 +43,7 @@ impl IntegrationGenerator {
 
         writeln!(
             output,
-            "//! {} Integration Layer (Anti-Corruption Layer)",
+            "//! `{}` Integration Layer (Anti-Corruption Layer)",
             pascal_name
         )
         .unwrap();

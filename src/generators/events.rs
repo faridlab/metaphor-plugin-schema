@@ -82,7 +82,7 @@ impl EventsGenerator {
         let mut output = String::new();
         let name = &model.name;
 
-        writeln!(output, "//! Domain events for {} entity", name).unwrap();
+        writeln!(output, "//! Domain events for `{}` entity", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -96,7 +96,7 @@ impl EventsGenerator {
             writeln!(output, "use backbone_messaging::CrudEvent;").unwrap();
             writeln!(output, "use crate::domain::entity::{};", name).unwrap();
             writeln!(output).unwrap();
-            writeln!(output, "/// Domain events for {} aggregate.", name).unwrap();
+            writeln!(output, "/// Domain events for `{}` aggregate.", name).unwrap();
             writeln!(output, "///").unwrap();
             writeln!(
                 output,
@@ -136,7 +136,7 @@ impl EventsGenerator {
             writeln!(output).unwrap();
             writeln!(
                 output,
-                "/// Domain events for {} — type alias over the generic CrudEvent.",
+                "/// Domain events for `{}` — type alias over the generic `CrudEvent`.",
                 name
             )
             .unwrap();
@@ -167,7 +167,7 @@ impl EventsGenerator {
         .unwrap();
         writeln!(output, "use std::sync::Arc;").unwrap();
         writeln!(output).unwrap();
-        writeln!(output, "/// Publisher alias for {} events.", name).unwrap();
+        writeln!(output, "/// Publisher alias for `{}` events.", name).unwrap();
         writeln!(
             output,
             "pub type {}EventPublisher = Arc<dyn CrudEventPublisher<{}> + Send + Sync>;",
@@ -195,7 +195,7 @@ impl EventsGenerator {
         let mut output = String::new();
         let name = &model.name;
 
-        writeln!(output, "//! Event handler trait for {} events", name).unwrap();
+        writeln!(output, "//! Event handler trait for `{}` events", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -206,10 +206,10 @@ impl EventsGenerator {
         writeln!(output, "use backbone_messaging::EventHandler;").unwrap();
         writeln!(output, "use super::{name}Event;", name = name).unwrap();
         writeln!(output).unwrap();
-        writeln!(output, "/// Event handler for {} events.", name).unwrap();
+        writeln!(output, "/// Event handler for `{}` events.", name).unwrap();
         writeln!(
             output,
-            "/// Implement this trait to react to {} lifecycle events.",
+            "/// Implement this trait to react to `{}` lifecycle events.",
             name
         )
         .unwrap();
@@ -352,6 +352,31 @@ mod tests {
         let mut schema = ModuleSchema::new("test");
         schema.models.push(create_test_model());
         ResolvedSchema { schema }
+    }
+
+    #[test]
+    fn event_docs_name_the_entity_in_backticks() {
+        let out = EventsGenerator::new()
+            .generate(&create_test_schema())
+            .unwrap();
+        let events = &out.files[&PathBuf::from("src/domain/event/order_events.rs")];
+        assert!(
+            events.contains("//! Domain events for `Order` entity"),
+            "{events}"
+        );
+        assert!(
+            events.contains("type alias over the generic `CrudEvent`"),
+            "{events}"
+        );
+        assert!(
+            events.contains("/// Publisher alias for `Order` events."),
+            "{events}"
+        );
+        let handlers = &out.files[&PathBuf::from("src/domain/event/order_event_handlers.rs")];
+        assert!(
+            handlers.contains("/// Event handler for `Order` events."),
+            "{handlers}"
+        );
     }
 
     #[test]

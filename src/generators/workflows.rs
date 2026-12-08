@@ -354,7 +354,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     let mut out = String::new();
     writeln!(
         out,
-        "//! The {name} workflow, run by the engine of `backbone_core::workflow`."
+        "//! The `{name}` workflow, run by the engine of `backbone_core::workflow`."
     )
     .unwrap();
     writeln!(out, "//!").unwrap();
@@ -374,7 +374,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     .unwrap();
     if c.required_methods() == 0 {
         writeln!(out, "//!").unwrap();
-        writeln!(out, "//! Every step of {name} has a meaning to the engine, so nothing is left for hand code: `{name}ActionsImpl` is empty.").unwrap();
+        writeln!(out, "//! Every step of `{name}` has a meaning to the engine, so nothing is left for hand code: `{name}ActionsImpl` is empty.").unwrap();
     } else {
         writeln!(out, "//!").unwrap();
         writeln!(out, "//! Implement `{name}Actions` as `{name}ActionsImpl` in `{snake}_workflow.ext.rs`, beside this file; the").unwrap();
@@ -402,7 +402,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
         writeln!(out, "//! ```").unwrap();
     }
     writeln!(out).unwrap();
-    writeln!(out, "#[allow(unused_imports)]").unwrap();
+    out.push_str("#[allow(unused_imports, reason = \"a workflow module starts from one import block, and not every workflow uses all of it\")]\n");
     writeln!(out, "use std::collections::HashMap;").unwrap();
     writeln!(out, "use std::sync::{{Arc, OnceLock}};").unwrap();
     writeln!(out).unwrap();
@@ -436,7 +436,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     writeln!(out, "pub const {upper}_SPEC: &str = r####\"{spec}\"####;").unwrap();
     writeln!(out).unwrap();
 
-    writeln!(out, "/// What only Rust can perform for {name}: one required method per bespoke verb and per function its").unwrap();
+    writeln!(out, "/// What only Rust can perform for `{name}`: one required method per bespoke verb and per function its").unwrap();
     writeln!(
         out,
         "/// expressions call, no default body, so a missing one is a build error that names it."
@@ -450,7 +450,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
             writeln!(out).unwrap();
         }
         first = false;
-        writeln!(out, "    /// The verb `{}`, called by step{} {}. `params` are the step's parameters, rendered;", h.verb, if h.steps.len() > 1 { "s" } else { "" }, h.steps.iter().map(|s| format!("`{}`", s.trim_start_matches("compensate:"))).collect::<Vec<_>>().join(", ")).unwrap();
+        writeln!(out, "    /// The verb `{}`, called by step{} `{}`. `params` are the step's parameters, rendered;", h.verb, if h.steps.len() > 1 { "s" } else { "" }, h.steps.iter().map(|s| format!("`{}`", s.trim_start_matches("compensate:"))).collect::<Vec<_>>().join(", ")).unwrap();
         writeln!(out, "    /// `wf` is the instance's context. The answer is the step's `result`. A refusal the caller can fix").unwrap();
         writeln!(
             out,
@@ -479,7 +479,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     writeln!(out, "}}").unwrap();
     if c.required_methods() == 0 {
         writeln!(out).unwrap();
-        writeln!(out, "/// {name} needs no hand code.").unwrap();
+        writeln!(out, "/// `{name}` needs no hand code.").unwrap();
         writeln!(out, "#[derive(Default)]").unwrap();
         writeln!(out, "pub struct {name}ActionsImpl;").unwrap();
         writeln!(out).unwrap();
@@ -489,9 +489,9 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     writeln!(out).unwrap();
     writeln!(out, "/// The definition the engine runs.").unwrap();
     writeln!(out, "pub struct {name}Workflow {{").unwrap();
-    writeln!(out, "    #[allow(dead_code)]").unwrap();
+    out.push_str("    #[allow(dead_code, reason = \"only the steps that call a service read this field\")]\n");
     writeln!(out, "    services: Arc<WorkflowServices>,").unwrap();
-    writeln!(out, "    #[allow(dead_code)]").unwrap();
+    out.push_str("    #[allow(dead_code, reason = \"only the steps that call a hand-written action read this field\")]\n");
     writeln!(out, "    actions: Arc<dyn {name}Actions>,").unwrap();
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();
@@ -514,7 +514,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     .unwrap();
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();
-    writeln!(out, "#[allow(dead_code)]").unwrap();
+    out.push_str("#[allow(dead_code, reason = \"only the steps that name a record call this helper\")]\n");
     writeln!(
         out,
         "fn record_id(call: &Call<'_>) -> ServiceResult<String> {{"
@@ -528,7 +528,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
         "/// The parameters of a step as fields to write: everything but the record's `id`."
     )
     .unwrap();
-    writeln!(out, "#[allow(dead_code)]").unwrap();
+    out.push_str("#[allow(dead_code, reason = \"only the steps that write fields call this helper\")]\n");
     writeln!(
         out,
         "fn fields_of(params: &Value) -> HashMap<String, Value> {{"
@@ -542,7 +542,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
         "/// The parameters of a `query` or `fetch` as equality filters, a page size and a sort."
     )
     .unwrap();
-    writeln!(out, "#[allow(dead_code)]").unwrap();
+    out.push_str("#[allow(dead_code, reason = \"only the steps that query records call this helper\")]\n");
     writeln!(
         out,
         "fn filters_of(params: &Value, default_limit: u32) -> (HashMap<String, String>, u32) {{"
@@ -607,7 +607,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     .unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(out).unwrap();
-    writeln!(out, "    #[allow(unused_variables)]").unwrap();
+    out.push_str("    #[allow(unused_variables, reason = \"a step that reads no write context leaves it unused\")]\n");
     writeln!(
         out,
         "    async fn perform(&self, ctx: &WriteCtx, call: &Call<'_>) -> ServiceResult<Value> {{"
@@ -621,7 +621,7 @@ fn workflow_file(schema: &ModuleSchema, raw_name: &str, c: &Compiled) -> String 
     writeln!(out, "        }}").unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(out).unwrap();
-    writeln!(out, "    #[allow(unused_variables)]").unwrap();
+    out.push_str("    #[allow(unused_variables, reason = \"a workflow with no functions leaves these arguments unused\")]\n");
     writeln!(out, "    async fn function(&self, ctx: &WriteCtx, name: &str, args: &[Value]) -> ServiceResult<Value> {{").unwrap();
     writeln!(out, "        match name {{").unwrap();
     for f in &c.functions {
@@ -917,6 +917,19 @@ mod tests {
             .get(&PathBuf::from(path))
             .unwrap_or_else(|| panic!("{path} not generated: {:?}", out.files.keys()))
             .as_str()
+    }
+
+    #[test]
+    fn every_allow_a_workflow_file_emits_says_why() {
+        let out = generated(&engine_schema());
+        let mut seen = 0;
+        for (path, text) in &out.files {
+            for line in text.lines().filter(|l| l.contains("allow(")) {
+                seen += 1;
+                assert!(line.contains("reason = "), "{}: an allow without a reason: {line}", path.display());
+            }
+        }
+        assert!(seen > 0, "the workflow files carry allows to check");
     }
 
     #[test]

@@ -59,13 +59,38 @@ impl ExportGenerator {
         }
     }
 
+    /// The domain types the exported DTOs name in their fields, sorted and without repeats.
+    fn entity_types_named_by_fields(schema: &ResolvedSchema) -> Vec<String> {
+        fn collect(ty: &crate::ast::TypeRef, names: &mut std::collections::BTreeSet<String>) {
+            use crate::ast::TypeRef;
+            match ty {
+                TypeRef::Custom(name) => {
+                    names.insert(name.clone());
+                }
+                TypeRef::Array(inner) | TypeRef::Optional(inner) => collect(inner, names),
+                TypeRef::Map { key, value } => {
+                    collect(key, names);
+                    collect(value, names);
+                }
+                TypeRef::Primitive(_) | TypeRef::ModuleRef { .. } => {}
+            }
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for model in &schema.schema.models {
+            for field in model.fields.iter().filter(|f| f.name != "id") {
+                collect(&field.type_ref, &mut names);
+            }
+        }
+        names.into_iter().collect()
+    }
+
     /// Generate exports module entry point
     fn generate_mod(&self, schema: &ResolvedSchema) -> String {
         let mut output = String::new();
         let module_name = &schema.schema.name;
         let pascal_name = to_pascal_case(module_name);
 
-        writeln!(output, "//! {} Module Exports", pascal_name).unwrap();
+        writeln!(output, "//! `{}` Module Exports", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -75,7 +100,7 @@ impl ExportGenerator {
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
-            "//! This module defines the public API that {} exposes to other modules.",
+            "//! This module defines the public API that `{}` exposes to other modules.",
             pascal_name
         )
         .unwrap();
@@ -133,13 +158,13 @@ impl ExportGenerator {
         for model in &schema.schema.models {
             writeln!(
                 output,
-                "/// - `{}Dto` - Data transfer object for {}",
+                "/// - `{}Dto` - Data transfer object for `{}`",
                 model.name, model.name
             )
             .unwrap();
             writeln!(
                 output,
-                "/// - `{}Summary` - Summary view of {}",
+                "/// - `{}Summary` - Summary view of `{}`",
                 model.name, model.name
             )
             .unwrap();
@@ -150,19 +175,19 @@ impl ExportGenerator {
         for model in &schema.schema.models {
             writeln!(
                 output,
-                "/// - `{}CreatedEvent` - Published when {} is created",
+                "/// - `{}CreatedEvent` - Published when `{}` is created",
                 model.name, model.name
             )
             .unwrap();
             writeln!(
                 output,
-                "/// - `{}UpdatedEvent` - Published when {} is updated",
+                "/// - `{}UpdatedEvent` - Published when `{}` is updated",
                 model.name, model.name
             )
             .unwrap();
             writeln!(
                 output,
-                "/// - `{}DeletedEvent` - Published when {} is deleted",
+                "/// - `{}DeletedEvent` - Published when `{}` is deleted",
                 model.name, model.name
             )
             .unwrap();
@@ -178,7 +203,7 @@ impl ExportGenerator {
         let module_name = &schema.schema.name;
         let pascal_name = to_pascal_case(module_name);
 
-        writeln!(output, "//! Public types for {} module", pascal_name).unwrap();
+        writeln!(output, "//! Public types for `{}` module", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -227,9 +252,14 @@ impl ExportGenerator {
             writeln!(output, "use rust_decimal::Decimal;").unwrap();
         }
         // Re-exported structs reference schema-defined enums (AccountType,
-        // OrderStatus, …). Pull them in via a wildcard import from the
+        // OrderStatus, …). Import exactly the ones a field names from the
         // domain layer — exported types don't own the enum definitions.
-        writeln!(output, "use crate::domain::entity::*;").unwrap();
+        let entity_types = Self::entity_types_named_by_fields(schema);
+        if !entity_types.is_empty() {
+            output.push_str("use crate::domain::entity::{");
+            output.push_str(&entity_types.join(", "));
+            output.push_str("};\n");
+        }
         writeln!(output).unwrap();
 
         for model in &schema.schema.models {
@@ -249,7 +279,7 @@ impl ExportGenerator {
             .unwrap();
             writeln!(output).unwrap();
 
-            writeln!(output, "/// Type-safe ID for {}", name).unwrap();
+            writeln!(output, "/// Type-safe ID for `{}`", name).unwrap();
             writeln!(output, "///").unwrap();
             writeln!(
                 output,
@@ -265,10 +295,14 @@ impl ExportGenerator {
             writeln!(output).unwrap();
 
             writeln!(output, "impl {}Id {{", name).unwrap();
+            output.push_str("    /// Wraps a raw id.\n");
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn new(id: Uuid) -> Self {{").unwrap();
             writeln!(output, "        Self(id)").unwrap();
             writeln!(output, "    }}").unwrap();
             writeln!(output).unwrap();
+            output.push_str("    /// The raw id.\n");
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn into_inner(self) -> Uuid {{").unwrap();
             writeln!(output, "        self.0").unwrap();
             writeln!(output, "    }}").unwrap();
@@ -290,11 +324,11 @@ impl ExportGenerator {
             writeln!(output).unwrap();
 
             // Full DTO
-            writeln!(output, "/// Data transfer object for {}", name).unwrap();
+            writeln!(output, "/// Data transfer object for `{}`", name).unwrap();
             writeln!(output, "///").unwrap();
             writeln!(
                 output,
-                "/// This is the public representation of {} for other modules.",
+                "/// This is the public representation of `{}` for other modules.",
                 name
             )
             .unwrap();
@@ -314,7 +348,7 @@ impl ExportGenerator {
             writeln!(output).unwrap();
 
             // Summary DTO (for lists)
-            writeln!(output, "/// Summary view of {} for list displays", name).unwrap();
+            writeln!(output, "/// Summary view of `{}` for list displays", name).unwrap();
             writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
             writeln!(output, "pub struct {}Summary {{", name).unwrap();
             writeln!(output, "    pub id: {}Id,", name).unwrap();
@@ -342,7 +376,7 @@ impl ExportGenerator {
             // Reference type (for foreign keys)
             writeln!(
                 output,
-                "/// Reference to {} for foreign key relationships",
+                "/// Reference to `{}` for foreign key relationships",
                 name
             )
             .unwrap();
@@ -379,7 +413,7 @@ impl ExportGenerator {
         let module_name = &schema.schema.name;
         let pascal_name = to_pascal_case(module_name);
 
-        writeln!(output, "//! Public services for {} module", pascal_name).unwrap();
+        writeln!(output, "//! Public services for `{}` module", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -431,7 +465,7 @@ impl ExportGenerator {
         let module_name = &schema.schema.name;
         let pascal_name = to_pascal_case(module_name);
 
-        writeln!(output, "//! Public events for {} module", pascal_name).unwrap();
+        writeln!(output, "//! Public events for `{}` module", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -454,7 +488,13 @@ impl ExportGenerator {
         writeln!(output, "use serde::{{Deserialize, Serialize}};").unwrap();
         writeln!(output, "use chrono::{{DateTime, Utc}};").unwrap();
         writeln!(output).unwrap();
-        writeln!(output, "use super::types::*;").unwrap();
+        let wrappers: Vec<String> = schema
+            .schema
+            .models
+            .iter()
+            .flat_map(|m| [format!("{}Dto", m.name), format!("{}Id", m.name)])
+            .collect();
+        writeln!(output, "use super::types::{{{}}};", wrappers.join(", ")).unwrap();
         writeln!(output).unwrap();
 
         for model in &schema.schema.models {
@@ -474,7 +514,7 @@ impl ExportGenerator {
             writeln!(output).unwrap();
 
             // Created event
-            writeln!(output, "/// Event published when a {} is created", name).unwrap();
+            writeln!(output, "/// Event published when a `{}` is created", name).unwrap();
             writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
             writeln!(output, "pub struct {}CreatedEvent {{", name).unwrap();
             writeln!(output, "    pub id: {}Id,", name).unwrap();
@@ -484,7 +524,7 @@ impl ExportGenerator {
             writeln!(output).unwrap();
 
             // Updated event
-            writeln!(output, "/// Event published when a {} is updated", name).unwrap();
+            writeln!(output, "/// Event published when a `{}` is updated", name).unwrap();
             writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
             writeln!(output, "pub struct {}UpdatedEvent {{", name).unwrap();
             writeln!(output, "    pub id: {}Id,", name).unwrap();
@@ -494,7 +534,7 @@ impl ExportGenerator {
             writeln!(output).unwrap();
 
             // Deleted event
-            writeln!(output, "/// Event published when a {} is deleted", name).unwrap();
+            writeln!(output, "/// Event published when a `{}` is deleted", name).unwrap();
             writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
             writeln!(output, "pub struct {}DeletedEvent {{", name).unwrap();
             writeln!(output, "    pub id: {}Id,", name).unwrap();
@@ -517,7 +557,12 @@ impl ExportGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// All events published by {} module", pascal_name).unwrap();
+        writeln!(
+            output,
+            "/// All events published by `{}` module",
+            pascal_name
+        )
+        .unwrap();
         writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
         writeln!(output, "#[serde(tag = \"type\")]").unwrap();
         writeln!(output, "pub enum {}Event {{", pascal_name).unwrap();
@@ -698,6 +743,65 @@ mod tests {
         let mut schema = ModuleSchema::new("sapiens");
         schema.models.push(create_test_model());
         ResolvedSchema { schema }
+    }
+
+    #[test]
+    fn exports_import_exactly_the_names_they_use() {
+        let mut schema = create_test_schema();
+        let kind = Field {
+            name: "kind".to_string(),
+            type_ref: TypeRef::Custom("UserKind".to_string()),
+            attributes: vec![],
+            ..Field::default()
+        };
+        schema.schema.models[0].fields.push(kind);
+        let output = ExportGenerator::new().generate(&schema).unwrap();
+        let types = &output.files[&PathBuf::from("src/exports/types.rs")];
+        assert!(
+            types.contains("use crate::domain::entity::{UserKind};"),
+            "{types}"
+        );
+        assert!(!types.contains("::*;"), "{types}");
+        let events = &output.files[&PathBuf::from("src/exports/events.rs")];
+        assert!(
+            events.contains("use super::types::{UserDto, UserId};"),
+            "{events}"
+        );
+        assert!(!events.contains("::*;"), "{events}");
+        // A module whose fields name no domain type imports none.
+        let plain = ExportGenerator::new()
+            .generate(&create_test_schema())
+            .unwrap();
+        assert!(
+            !plain.files[&PathBuf::from("src/exports/types.rs")].contains("crate::domain::entity")
+        );
+    }
+
+    #[test]
+    fn the_exported_id_wrapper_is_must_use_and_docs_name_the_entity() {
+        let output = ExportGenerator::new()
+            .generate(&create_test_schema())
+            .unwrap();
+        let types = &output.files[&PathBuf::from("src/exports/types.rs")];
+        for method in ["pub fn new(id: Uuid)", "pub fn into_inner(self)"] {
+            let at = types
+                .find(method)
+                .unwrap_or_else(|| panic!("{method} missing:\n{types}"));
+            assert!(
+                types[..at].trim_end().ends_with("#[must_use]"),
+                "{method}:\n{types}"
+            );
+        }
+        assert!(types.contains("/// Type-safe ID for `User`"), "{types}");
+        assert!(
+            types.contains("//! Public types for `Sapiens` module"),
+            "{types}"
+        );
+        let events = &output.files[&PathBuf::from("src/exports/events.rs")];
+        assert!(
+            events.contains("/// Event published when a `User` is created"),
+            "{events}"
+        );
     }
 
     #[test]

@@ -428,7 +428,7 @@ impl GraphqlGenerator {
         let enum_map = Self::build_enum_type_map(module_name, model);
 
         // Header
-        writeln!(output, "//! {} GraphQL resolvers", model_name).unwrap();
+        writeln!(output, "//! `{}` GraphQL resolvers", model_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -466,7 +466,7 @@ impl GraphqlGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// {} GraphQL output type", model_name).unwrap();
+        writeln!(output, "/// `{}` GraphQL output type", model_name).unwrap();
         writeln!(output, "#[derive(Debug, Clone, SimpleObject)]").unwrap();
         writeln!(
             output,
@@ -556,7 +556,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Create input (non-system fields, respect required/optional)
-        writeln!(output, "/// Input for creating a {}", model_name).unwrap();
+        writeln!(output, "/// Input for creating a `{}`", model_name).unwrap();
         writeln!(output, "#[derive(Debug, InputObject)]").unwrap();
         writeln!(
             output,
@@ -580,7 +580,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Update input (all fields wrapped in Option for partial update)
-        writeln!(output, "/// Input for updating a {}", model_name).unwrap();
+        writeln!(output, "/// Input for updating a `{}`", model_name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -636,7 +636,12 @@ impl GraphqlGenerator {
         // Re-importing here would trigger E0252 "name defined multiple times".
         writeln!(output).unwrap();
 
-        writeln!(output, "/// GraphQL resolver for {} entities.", model_name).unwrap();
+        writeln!(
+            output,
+            "/// GraphQL resolver for `{}` entities.",
+            model_name
+        )
+        .unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -651,7 +656,7 @@ impl GraphqlGenerator {
         // Legacy Query/Mutation stubs for server.rs composition — still needed for MergedObject.
         writeln!(
             output,
-            "/// Query root for {} — delegates to GenericGraphQLResolver.",
+            "/// Query root for `{}` — delegates to GenericGraphQLResolver.",
             model_name
         )
         .unwrap();
@@ -668,7 +673,7 @@ impl GraphqlGenerator {
         writeln!(output, "impl {}Query {{", model_name).unwrap();
 
         // List query
-        writeln!(output, "    /// List {} with pagination", model_plural).unwrap();
+        writeln!(output, "    /// List `{}` with pagination", model_plural).unwrap();
         writeln!(output, "    async fn {}_{}(", module_snake, model_plural).unwrap();
         writeln!(output, "        &self,").unwrap();
         writeln!(output, "        ctx: &Context<'_>,").unwrap();
@@ -716,7 +721,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Get by ID query
-        writeln!(output, "    /// Get {} by ID", model_snake).unwrap();
+        writeln!(output, "    /// Get `{}` by ID", model_snake).unwrap();
         writeln!(
             output,
             "    async fn {}_{}(&self, ctx: &Context<'_>, id: String) -> Result<Option<{}Gql>> {{",
@@ -790,7 +795,7 @@ impl GraphqlGenerator {
         writeln!(output, "impl {}Mutation {{", model_name).unwrap();
 
         // Create mutation
-        writeln!(output, "    /// Create a new {}", model_snake).unwrap();
+        writeln!(output, "    /// Create a new `{}`", model_snake).unwrap();
         writeln!(
             output,
             "    async fn {}_create_{}(",
@@ -879,7 +884,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Update mutation
-        writeln!(output, "    /// Update {} by ID", model_snake).unwrap();
+        writeln!(output, "    /// Update `{}` by ID", model_snake).unwrap();
         writeln!(
             output,
             "    async fn {}_update_{}(",
@@ -989,7 +994,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Delete mutation
-        writeln!(output, "    /// Delete {} (soft delete)", model_snake).unwrap();
+        writeln!(output, "    /// Delete `{}` (soft delete)", model_snake).unwrap();
         writeln!(
             output,
             "    async fn {}_delete_{}(&self, ctx: &Context<'_>, id: String) -> Result<bool> {{",
@@ -1034,7 +1039,7 @@ impl GraphqlGenerator {
         // Bulk soft delete by ids
         writeln!(
             output,
-            "    /// Bulk soft-delete {} by ids (atomic). Returns the number deleted.",
+            "    /// Bulk soft-delete `{}` by ids (atomic). Returns the number deleted.",
             model_plural
         )
         .unwrap();
@@ -1062,7 +1067,7 @@ impl GraphqlGenerator {
         // Bulk restore by ids
         writeln!(
             output,
-            "    /// Bulk restore {} by ids (atomic). Returns the restored entities.",
+            "    /// Bulk restore `{}` by ids (atomic). Returns the restored entities.",
             model_plural
         )
         .unwrap();
@@ -1094,7 +1099,7 @@ impl GraphqlGenerator {
         // Restore all soft-deleted
         writeln!(
             output,
-            "    /// Restore all soft-deleted {}. Returns the number restored.",
+            "    /// Restore all soft-deleted `{}`. Returns the number restored.",
             model_plural
         )
         .unwrap();
@@ -1121,7 +1126,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Bulk permanent delete by ids
-        writeln!(output, "    /// Bulk permanently-delete {} from trash by ids (atomic). Returns the number deleted.", model_plural).unwrap();
+        writeln!(output, "    /// Bulk permanently-delete `{}` from trash by ids (atomic). Returns the number deleted.", model_plural).unwrap();
         writeln!(output, "    async fn {}_bulk_permanent_delete_{}(&self, ctx: &Context<'_>, ids: Vec<String>) -> Result<i64> {{", module_snake, model_plural).unwrap();
         writeln!(
             output,
@@ -1221,7 +1226,7 @@ impl GraphqlGenerator {
         // Header
         writeln!(
             output,
-            "//! GraphQL schema composition for {} module",
+            "//! GraphQL schema composition for `{}` module",
             pascal_name
         )
         .unwrap();
@@ -1246,7 +1251,7 @@ impl GraphqlGenerator {
         writeln!(output).unwrap();
 
         // Imports
-        writeln!(output, "#[allow(unused_imports)]").unwrap();
+        output.push_str("#[allow(unused_imports, reason = \"every schema module starts from the same imports, and not every module uses all of them\")]\n");
         writeln!(output).unwrap();
         writeln!(output, "use std::sync::Arc;").unwrap();
         writeln!(output, "use async_graphql::*;").unwrap();
@@ -1297,7 +1302,7 @@ impl GraphqlGenerator {
             }
 
             // Top-level Query composing sub-groups
-            writeln!(output, "/// Merged Query root for {} module", pascal_name).unwrap();
+            writeln!(output, "/// Merged Query root for `{}` module", pascal_name).unwrap();
             writeln!(output, "#[derive(MergedObject, Default)]").unwrap();
             write!(output, "pub struct {}(", query_root).unwrap();
             for gi in 0..chunks.len() {
@@ -1330,7 +1335,7 @@ impl GraphqlGenerator {
             // Top-level Mutation composing sub-groups
             writeln!(
                 output,
-                "/// Merged Mutation root for {} module",
+                "/// Merged Mutation root for `{}` module",
                 pascal_name
             )
             .unwrap();
@@ -1346,7 +1351,7 @@ impl GraphqlGenerator {
             writeln!(output).unwrap();
         } else {
             // Small module — single MergedObject is fine
-            writeln!(output, "/// Merged Query root for {} module", pascal_name).unwrap();
+            writeln!(output, "/// Merged Query root for `{}` module", pascal_name).unwrap();
             writeln!(output, "#[derive(MergedObject, Default)]").unwrap();
             write!(output, "pub struct {}(", query_root).unwrap();
             for (i, model) in models.iter().enumerate() {
@@ -1360,7 +1365,7 @@ impl GraphqlGenerator {
 
             writeln!(
                 output,
-                "/// Merged Mutation root for {} module",
+                "/// Merged Mutation root for `{}` module",
                 pascal_name
             )
             .unwrap();
@@ -1379,7 +1384,7 @@ impl GraphqlGenerator {
         // inject_services function
         writeln!(
             output,
-            "/// Inject all {} services into a schema builder",
+            "/// Inject all `{}` services into a schema builder",
             pascal_name
         )
         .unwrap();
@@ -1411,7 +1416,7 @@ impl GraphqlGenerator {
         // build_schema function (standalone)
         writeln!(
             output,
-            "/// Build the GraphQL schema for {} module (standalone)",
+            "/// Build the GraphQL schema for `{}` module (standalone)",
             pascal_name
         )
         .unwrap();

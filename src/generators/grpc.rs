@@ -710,7 +710,7 @@ impl GrpcGenerator {
         let model_snake = to_snake_case(&model.name);
         let name = &model.name;
 
-        writeln!(output, "//! gRPC service type alias for {} entity", name).unwrap();
+        writeln!(output, "//! gRPC service type alias for `{}` entity", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -748,7 +748,7 @@ impl GrpcGenerator {
         writeln!(output).unwrap();
 
         // Type alias — all RPC logic lives in GenericGrpcService.
-        writeln!(output, "/// gRPC service for {} entities.", name).unwrap();
+        writeln!(output, "/// gRPC service for `{}` entities.", name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,

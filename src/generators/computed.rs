@@ -119,7 +119,7 @@ impl ComputedGenerator {
         writeln!(output).unwrap();
         writeln!(output, "use std::collections::HashMap;").unwrap();
         writeln!(output, "use serde::{{Deserialize, Serialize}};").unwrap();
-        writeln!(output, "#[allow(unused_imports)]").unwrap();
+        output.push_str("#[allow(unused_imports, reason = \"only some computed fields name the date types\")]\n");
         writeln!(output, "use chrono::{{DateTime, Utc, NaiveDate}};").unwrap();
         writeln!(output).unwrap();
 
@@ -455,7 +455,7 @@ impl ComputedGenerator {
             optional_fields,
         );
 
-        writeln!(output, "/// Computed fields for {} entity", entity_name).unwrap();
+        writeln!(output, "/// Computed fields for `{}` entity", entity_name).unwrap();
         writeln!(output, "impl HasComputedFields for {} {{", entity_name).unwrap();
         writeln!(
             output,
@@ -1920,7 +1920,7 @@ impl ComputedGenerator {
     fn generate_tests(&self, output: &mut String, hooks: &[&Hook]) -> Result<(), GenerateError> {
         writeln!(output, "#[cfg(test)]").unwrap();
         writeln!(output, "mod tests {{").unwrap();
-        writeln!(output, "    #[allow(unused_imports)]").unwrap();
+        output.push_str("    #[allow(unused_imports, reason = \"the tests name only some of the module's items\")]\n");
         writeln!(output, "    use super::*;").unwrap();
         writeln!(output).unwrap();
 

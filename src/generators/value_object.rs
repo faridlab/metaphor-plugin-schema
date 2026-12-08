@@ -240,7 +240,7 @@ impl ValueObjectGenerator {
             .any(|f| self.parse_validation_rules(f).pattern.is_some());
 
         // Header
-        writeln!(output, "//! {} value object", name).unwrap();
+        writeln!(output, "//! `{}` value object", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -398,7 +398,7 @@ impl ValueObjectGenerator {
         writeln!(output, "impl {} {{", name).unwrap();
 
         // Constructor
-        writeln!(output, "    /// Create a new {} value object", name).unwrap();
+        writeln!(output, "    /// Create a new `{}` value object", name).unwrap();
         write!(output, "    pub fn new(").unwrap();
 
         let mut first = true;
@@ -424,7 +424,7 @@ impl ValueObjectGenerator {
         writeln!(output).unwrap();
 
         // Builder pattern
-        writeln!(output, "    /// Create a builder for {}", name).unwrap();
+        writeln!(output, "    /// Create a builder for `{}`", name).unwrap();
         writeln!(output, "    pub fn builder() -> {}Builder {{", name).unwrap();
         // Qualified call: a field named `default` emits an inherent setter shadowing the trait.
         writeln!(output, "        <{}Builder as Default>::default()", name).unwrap();
@@ -982,7 +982,7 @@ impl ValueObjectGenerator {
         let name = &vo.name;
 
         // Header
-        writeln!(output, "//! {} value object", name).unwrap();
+        writeln!(output, "//! `{}` value object", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -1109,7 +1109,7 @@ impl ValueObjectGenerator {
         writeln!(output, "impl {} {{", name).unwrap();
 
         // Constructor
-        writeln!(output, "    /// Create a new {}", name).unwrap();
+        writeln!(output, "    /// Create a new `{}`", name).unwrap();
         writeln!(output, "    pub fn new(value: {}) -> Self {{", inner_type).unwrap();
         writeln!(output, "        Self(value)").unwrap();
         writeln!(output, "    }}").unwrap();
@@ -1133,7 +1133,7 @@ impl ValueObjectGenerator {
             writeln!(output).unwrap();
             writeln!(output, "    /// Validate the value").unwrap();
             writeln!(output, "    ///").unwrap();
-            writeln!(output, "    /// Validation rule: {}", validation).unwrap();
+            writeln!(output, "    /// Validation rule: `{}`", validation).unwrap();
             writeln!(
                 output,
                 "    pub fn validate(&self) -> Result<(), String> {{"
@@ -1272,7 +1272,7 @@ impl ValueObjectGenerator {
         writeln!(output, "impl {} {{", name).unwrap();
 
         // Constructor
-        writeln!(output, "    /// Create a new {} value object", name).unwrap();
+        writeln!(output, "    /// Create a new `{}` value object", name).unwrap();
         write!(output, "    pub fn new(").unwrap();
 
         let mut first = true;
@@ -1300,7 +1300,7 @@ impl ValueObjectGenerator {
             writeln!(output).unwrap();
             writeln!(output, "    /// Validate the value object").unwrap();
             writeln!(output, "    ///").unwrap();
-            writeln!(output, "    /// Validation rule: {}", validation).unwrap();
+            writeln!(output, "    /// Validation rule: `{}`", validation).unwrap();
             writeln!(
                 output,
                 "    pub fn validate(&self) -> Result<(), Vec<String>> {{"
@@ -1419,7 +1419,7 @@ impl ValueObjectGenerator {
         has_validation: bool,
     ) -> Result<(), GenerateError> {
         // Builder struct
-        writeln!(output, "/// Builder for {} value object", name).unwrap();
+        writeln!(output, "/// Builder for `{}` value object", name).unwrap();
         writeln!(output, "#[derive(Debug, Clone, Default)]").unwrap();
         writeln!(output, "pub struct {}Builder {{", name).unwrap();
 
@@ -1453,7 +1453,7 @@ impl ValueObjectGenerator {
                 rust_type.clone()
             };
 
-            writeln!(output, "    /// Set the {} field", field_name).unwrap();
+            writeln!(output, "    /// Set the `{}` field", field_name).unwrap();
             writeln!(
                 output,
                 "    pub fn {}(mut self, value: {}) -> Self {{",
@@ -1467,7 +1467,7 @@ impl ValueObjectGenerator {
         }
 
         // Build method
-        writeln!(output, "    /// Build the {} value object", name).unwrap();
+        writeln!(output, "    /// Build the `{}` value object", name).unwrap();
         if has_validation {
             writeln!(output, "    ///").unwrap();
             writeln!(
@@ -1538,7 +1538,7 @@ impl ValueObjectGenerator {
         if has_validation {
             writeln!(
                 output,
-                "    /// Build the {} value object without validation",
+                "    /// Build the `{}` value object without validation",
                 name
             )
             .unwrap();

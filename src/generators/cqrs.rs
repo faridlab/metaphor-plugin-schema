@@ -53,7 +53,7 @@ impl CqrsGenerator {
 
         writeln!(
             output,
-            "//! CQRS command type aliases for {} aggregate",
+            "//! CQRS command type aliases for `{}` aggregate",
             name
         )
         .unwrap();
@@ -143,7 +143,12 @@ impl CqrsGenerator {
         let mut output = String::new();
         let name = &model.name;
 
-        writeln!(output, "//! CQRS query type aliases for {} aggregate", name).unwrap();
+        writeln!(
+            output,
+            "//! CQRS query type aliases for `{}` aggregate",
+            name
+        )
+        .unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
