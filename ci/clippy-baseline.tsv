@@ -76,11 +76,11 @@ clippy::single_match_else	13
 clippy::stable_sort_primitive	1
 clippy::struct_excessive_bools	5
 clippy::too_many_arguments	1
-clippy::too_many_lines	130
+clippy::too_many_lines	129
 clippy::trivially_copy_pass_by_ref	6
 clippy::type_complexity	1
 clippy::uninlined_format_args	1647
-clippy::unnecessary_debug_formatting	3
+clippy::unnecessary_debug_formatting	2
 clippy::unnecessary_map_or	3
 clippy::unnecessary_trailing_comma	2
 clippy::unnecessary_wraps	85
