@@ -50,7 +50,7 @@ impl AppStateGenerator {
         let pascal_name = to_pascal_case(module_name);
 
         // Header
-        writeln!(output, "//! {} Module Handlers", pascal_name).unwrap();
+        writeln!(output, "//! `{}` module handlers", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -59,7 +59,7 @@ impl AppStateGenerator {
         .unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(output, "//! This module provides:").unwrap();
-        writeln!(output, "//! - AppState dependency injection container").unwrap();
+        writeln!(output, "//! - `AppState` dependency injection container").unwrap();
         writeln!(output, "//! - Custom handler integration points").unwrap();
         writeln!(output).unwrap();
 
@@ -107,7 +107,7 @@ impl AppStateGenerator {
         for model in &schema.schema.models {
             let field_name = to_snake_case(&model.name);
             let service_name = format!("{}Service", to_pascal_case(&model.name));
-            writeln!(output, "    /// {} service", to_pascal_case(&model.name)).unwrap();
+            writeln!(output, "    /// `{}` service", to_pascal_case(&model.name)).unwrap();
             writeln!(
                 output,
                 "    pub {}_service: Arc<{}>,",
@@ -123,7 +123,14 @@ impl AppStateGenerator {
         writeln!(output, "impl AppState {{").unwrap();
 
         // Constructor
-        writeln!(output, "    /// Create a new AppState with all services.").unwrap();
+        writeln!(output, "    /// Create a new `AppState` with all services.").unwrap();
+        output.push_str("    #[must_use]\n");
+        // One argument per model service; clippy's limit is seven.
+        if schema.schema.models.len() > 7 {
+            output.push_str(
+                "    #[allow(clippy::too_many_arguments, reason = \"one argument per model service: the constructor mirrors the model list\")]\n",
+            );
+        }
         writeln!(output, "    pub fn new(").unwrap();
         for (i, model) in schema.schema.models.iter().enumerate() {
             let field_name = to_snake_case(&model.name);
@@ -151,7 +158,8 @@ impl AppStateGenerator {
         writeln!(output).unwrap();
 
         // from_module helper
-        writeln!(output, "    /// Create AppState from module instance.").unwrap();
+        writeln!(output, "    /// Create `AppState` from module instance.").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn from_module(module: &crate::{}Module) -> Self {{",
@@ -175,10 +183,15 @@ impl AppStateGenerator {
         writeln!(output).unwrap();
 
         // AppStateBuilder
-        writeln!(output, "/// Builder for AppState.").unwrap();
+        writeln!(output, "/// Builder for `AppState`.").unwrap();
         writeln!(output, "///").unwrap();
-        writeln!(output, "/// Allows incremental construction of AppState.").unwrap();
+        writeln!(output, "/// Allows incremental construction of `AppState`.").unwrap();
         writeln!(output, "#[derive(Default)]").unwrap();
+        // The fields mirror `AppState`'s public `<model>_service` fields and the `with_<model>_service`
+        // setters; dropping the postfix could collide with a keyword (a model named `Type`).
+        output.push_str(
+            "#[allow(clippy::struct_field_names, reason = \"each field is named like the AppState field and setter it feeds, and the postfix keeps a model name clear of a keyword\")]\n",
+        );
         writeln!(output, "pub struct AppStateBuilder {{").unwrap();
         for model in &schema.schema.models {
             let field_name = to_snake_case(&model.name);
@@ -195,6 +208,7 @@ impl AppStateGenerator {
 
         writeln!(output, "impl AppStateBuilder {{").unwrap();
         writeln!(output, "    /// Create a new builder.").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn new() -> Self {{").unwrap();
         writeln!(output, "        Self::default()").unwrap();
         writeln!(output, "    }}").unwrap();
@@ -206,10 +220,11 @@ impl AppStateGenerator {
             let service_name = format!("{}Service", to_pascal_case(&model.name));
             writeln!(
                 output,
-                "    /// Set the {} service.",
+                "    /// Set the `{}` service.",
                 to_pascal_case(&model.name)
             )
             .unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(
                 output,
                 "    pub fn with_{}_service(mut self, service: Arc<{}>) -> Self {{",
@@ -228,11 +243,12 @@ impl AppStateGenerator {
         }
 
         // Build method
-        writeln!(output, "    /// Build the AppState.").unwrap();
+        writeln!(output, "    /// Build the `AppState`.").unwrap();
         writeln!(output, "    ///").unwrap();
         writeln!(output, "    /// # Panics").unwrap();
         writeln!(output, "    ///").unwrap();
         writeln!(output, "    /// Panics if any required service is not set.").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn build(self) -> AppState {{").unwrap();
         writeln!(output, "        AppState {{").unwrap();
         for model in &schema.schema.models {
@@ -287,5 +303,71 @@ mod tests {
         assert_eq!(to_snake_case("user"), "user");
         assert_eq!(to_snake_case("CorporateSLA"), "corporate_sla");
         assert_eq!(to_snake_case("HTTPRequest"), "http_request");
+    }
+
+    fn schema_with(models: usize) -> ResolvedSchema {
+        let mut schema = crate::ast::ModuleSchema::new("reelay-service");
+        for i in 0..models {
+            schema.models.push(crate::ast::Model {
+                name: format!("Thing{i}"),
+                ..Default::default()
+            });
+        }
+        ResolvedSchema { schema }
+    }
+
+    fn rendered(models: usize) -> String {
+        let output = AppStateGenerator::new()
+            .generate(&schema_with(models))
+            .unwrap();
+        output.files[&PathBuf::from("src/handlers/mod.rs")].clone()
+    }
+
+    /// The emitted container is clippy-pedantic clean: identifiers in docs are backticked, the
+    /// constructors and setters are `#[must_use]`, and the one allow says why.
+    #[test]
+    fn the_container_is_must_use_and_backticked() {
+        let out = rendered(3);
+        assert!(out.contains("//! `ReelayService` module handlers"), "{out}");
+        assert!(
+            out.contains(
+                "/// Create a new `AppState` with all services.\n    #[must_use]\n    pub fn new("
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("#[must_use]\n    pub fn from_module("),
+            "{out}"
+        );
+        assert!(
+            out.contains("#[must_use]\n    pub fn with_thing0_service("),
+            "{out}"
+        );
+        assert!(
+            out.contains("#[must_use]\n    pub fn build(self) -> AppState"),
+            "{out}"
+        );
+        assert!(out.contains("/// Set the `Thing0` service."), "{out}");
+        assert!(
+            out.contains("#[allow(clippy::struct_field_names, reason = "),
+            "every allow carries a reason: {out}"
+        );
+        assert!(
+            !out.contains("#[allow(clippy::too_many_arguments"),
+            "no allow while under clippy's limit: {out}"
+        );
+    }
+
+    /// A constructor with more than seven services allows `too_many_arguments`, with a reason.
+    #[test]
+    fn a_wide_constructor_says_why_it_allows_many_arguments() {
+        let out = rendered(8);
+        assert!(
+            out.contains("#[allow(clippy::too_many_arguments, reason = "),
+            "{out}"
+        );
+        for line in out.lines().filter(|l| l.contains("#[allow(")) {
+            assert!(line.contains("reason = "), "{line}");
+        }
     }
 }

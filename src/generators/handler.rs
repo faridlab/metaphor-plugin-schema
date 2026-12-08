@@ -82,7 +82,7 @@ impl HandlerGenerator {
         model: &Model,
         hook: Option<&Hook>,
     ) -> Result<(), GenerateError> {
-        writeln!(output, "//! {} REST handlers", model.name).unwrap();
+        writeln!(output, "//! `{}` REST handlers", model.name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -92,7 +92,7 @@ impl HandlerGenerator {
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
-            "//! Uses Axum and backbone-core's BackboneCrudHandler for all 12 CRUD endpoints."
+            "//! Uses Axum and backbone-core's `BackboneCrudHandler` for all 12 CRUD endpoints."
         )
         .unwrap();
         writeln!(output).unwrap();
@@ -179,9 +179,9 @@ impl HandlerGenerator {
         writeln!(output, "use backbone_auth::AuthMiddleware;").unwrap();
         writeln!(output).unwrap();
 
-        // Domain imports - import all entity types (includes enums)
+        // Domain imports: only the entity the routes are typed over
         writeln!(output, "// Domain imports").unwrap();
-        writeln!(output, "use crate::domain::entity::*;").unwrap();
+        writeln!(output, "use crate::domain::entity::{};", model.name).unwrap();
         // Use re-exported service type (not private module path)
         writeln!(
             output,
@@ -295,12 +295,7 @@ impl HandlerGenerator {
         .unwrap();
         writeln!(
             output,
-            "            ServiceError::Validation(ref msg) => Self::Validation(msg.clone()),"
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "            ServiceError::AlreadyExists(ref msg) => Self::Validation(msg.clone()),"
+            "            ServiceError::Validation(ref msg) | ServiceError::AlreadyExists(ref msg) => Self::Validation(msg.clone()),"
         )
         .unwrap();
         // The repository error carries whether the database could not answer; the
@@ -435,7 +430,10 @@ impl HandlerGenerator {
             .find(|f| f.is_primary_key())
             .is_some_and(|f| matches!(&f.type_ref, crate::ast::TypeRef::Primitive(p) if p.rust_type() == "String"));
         let code = format!(
-            r#"/// Query parameters of the nested subject-history route.
+            r#"/// The subject type the audit trail records this model's rows under.
+const {upper}_HISTORY_SUBJECT_TYPE: &str = "{table}";
+
+/// Query parameters of the nested subject-history route.
 #[derive(serde::Deserialize)]
 pub struct {Model}HistoryQuery {{
     /// Reconstruct the row image at this instant instead of listing the trail.
@@ -444,7 +442,7 @@ pub struct {Model}HistoryQuery {{
 
 /// The subject's audit history (ADR-0025 read surface): one entry per
 /// captured change, newest first, positions numbered from the oldest by
-/// (occurred_at, txid). `?as_of=` walks the trail forward from the
+/// (`occurred_at`, `txid`). `?as_of=` walks the trail forward from the
 /// anchoring INSERT applying each diff's `to` values, so the row image at
 /// any instant is reconstructible from the trail alone. Deleted subjects
 /// still resolve history: the trail outlives the row (no FK, by contract).
@@ -453,123 +451,137 @@ pub async fn {snake}_history(
     axum::extract::Path(id): axum::extract::Path<{key_type}>,
     axum::extract::Query(q): axum::extract::Query<{Model}HistoryQuery>,
 ) -> axum::response::Response {{
+    let subject_id = {subject_id};
+    match q.as_of {{
+        None => {snake}_history_entries(&pool, &subject_id).await,
+        Some(as_of) => {snake}_history_as_of(&pool, &subject_id, as_of).await,
+    }}
+}}
+
+// Trail reads fence like business reads (ADR-0029 decorator): they ride the
+// request's own connection, which already carries the fence variables. A
+// connection opened here would not: the scope binds only inside a
+// transaction, so the fenced trail would answer an empty history.
+
+/// The trail as a list: one entry per captured change, newest first.
+async fn {snake}_history_entries(pool: &sqlx::PgPool, subject_id: &str) -> axum::response::Response {{
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use serde_json::json;
     use sqlx::Row;
-    let subject_id = {subject_id};
-    // Trail reads fence like business reads (ADR-0029 decorator): they ride the
-    // request's own connection, which already carries the fence variables. A
-    // connection opened here would not: the scope binds only inside a
-    // transaction, so the fenced trail would answer an empty history.
-    const SUBJECT_TYPE: &str = "{table}";
-    match q.as_of {{
-        None => {{
-            let rows = match backbone_orm::org_scope::fetch_all_rows_scoped(
-                &pool,
-                sqlx::query("{sql_list}").bind(SUBJECT_TYPE).bind(&subject_id),
-            )
-            .await
-            {{
-                Ok(r) => r,
-                Err(e) => return {snake}_history_failure(e),
-            }};
-            let total: i64 = rows.first().map(|r| r.get("total")).unwrap_or(0);
-            let entries: Vec<serde_json::Value> = rows
-                .iter()
-                .map(|r| {{
-                    json!({{
-                        "position": r.get::<i64, _>("position"),
-                        "action": r.get::<String, _>("action"),
-                        "actor": r.get::<String, _>("actor"),
-                        "changed": r.get::<serde_json::Value, _>("changed"),
-                        "reason": r.get::<Option<String>, _>("reason"),
-                        "occurred_at": r.get::<chrono::DateTime<chrono::Utc>, _>("occurred_at"),
-                        "txid": r.get::<String, _>("txid"),
-                    }})
-                }})
-                .collect();
-            (
-                StatusCode::OK,
-                axum::Json(json!({{
-                    "subject_type": SUBJECT_TYPE,
-                    "subject_id": subject_id,
-                    "total": total,
-                    "entries": entries,
-                }})),
-            )
-                .into_response()
+    let rows = match backbone_orm::org_scope::fetch_all_rows_scoped(
+        pool,
+        sqlx::query("{sql_list}").bind({upper}_HISTORY_SUBJECT_TYPE).bind(subject_id),
+    )
+    .await
+    {{
+        Ok(r) => r,
+        Err(e) => return {snake}_history_failure(&e),
+    }};
+    let total: i64 = rows.first().map_or(0, |r| r.get("total"));
+    let entries: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {{
+            json!({{
+                "position": r.get::<i64, _>("position"),
+                "action": r.get::<String, _>("action"),
+                "actor": r.get::<String, _>("actor"),
+                "changed": r.get::<serde_json::Value, _>("changed"),
+                "reason": r.get::<Option<String>, _>("reason"),
+                "occurred_at": r.get::<chrono::DateTime<chrono::Utc>, _>("occurred_at"),
+                "txid": r.get::<String, _>("txid"),
+            }})
+        }})
+        .collect();
+    (
+        StatusCode::OK,
+        axum::Json(json!({{
+            "subject_type": {upper}_HISTORY_SUBJECT_TYPE,
+            "subject_id": subject_id,
+            "total": total,
+            "entries": entries,
+        }})),
+    )
+        .into_response()
+}}
+
+/// The row image at `as_of`, rebuilt by walking the trail forward.
+async fn {snake}_history_as_of(
+    pool: &sqlx::PgPool,
+    subject_id: &str,
+    as_of: chrono::DateTime<chrono::Utc>,
+) -> axum::response::Response {{
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use serde_json::json;
+    use sqlx::Row;
+    let rows = match backbone_orm::org_scope::fetch_all_rows_scoped(
+        pool,
+        sqlx::query("{sql_as_of}").bind({upper}_HISTORY_SUBJECT_TYPE).bind(subject_id).bind(as_of),
+    )
+    .await
+    {{
+        Ok(r) => r,
+        Err(e) => return {snake}_history_failure(&e),
+    }};
+    if rows.is_empty() {{
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({{
+                "error": "history_before_subject",
+                "message": "as_of precedes the subject's first captured event",
+            }})),
+        )
+            .into_response();
+    }}
+    let mut image = serde_json::Map::new();
+    let mut deleted_at: Option<chrono::DateTime<chrono::Utc>> = None;
+    for r in &rows {{
+        let action: String = r.get("action");
+        let changed: serde_json::Value = r.get("changed");
+        if action == "delete" {{
+            image.clear();
+            deleted_at = Some(r.get("occurred_at"));
+            continue;
         }}
-        Some(as_of) => {{
-            let rows = match backbone_orm::org_scope::fetch_all_rows_scoped(
-                &pool,
-                sqlx::query("{sql_as_of}").bind(SUBJECT_TYPE).bind(&subject_id).bind(as_of),
-            )
-            .await
-            {{
-                Ok(r) => r,
-                Err(e) => return {snake}_history_failure(e),
-            }};
-            if rows.is_empty() {{
-                return (
-                    StatusCode::NOT_FOUND,
-                    axum::Json(json!({{
-                        "error": "history_before_subject",
-                        "message": "as_of precedes the subject's first captured event",
-                    }})),
-                )
-                    .into_response();
-            }}
-            let mut image = serde_json::Map::new();
-            let mut deleted_at: Option<chrono::DateTime<chrono::Utc>> = None;
-            for r in &rows {{
-                let action: String = r.get("action");
-                let changed: serde_json::Value = r.get("changed");
-                if action == "delete" {{
-                    image.clear();
-                    deleted_at = Some(r.get("occurred_at"));
-                    continue;
-                }}
-                deleted_at = None;
-                if let Some(fields) = changed.as_object() {{
-                    for (field, diff) in fields {{
-                        if let Some(to) = diff.get("to") {{
-                            image.insert(field.clone(), to.clone());
-                        }}
-                    }}
+        deleted_at = None;
+        if let Some(fields) = changed.as_object() {{
+            for (field, diff) in fields {{
+                if let Some(to) = diff.get("to") {{
+                    image.insert(field.clone(), to.clone());
                 }}
             }}
-            if let Some(at) = deleted_at {{
-                return (
-                    StatusCode::NOT_FOUND,
-                    axum::Json(json!({{
-                        "error": "subject_deleted_before_as_of",
-                        "deleted_at": at,
-                    }})),
-                )
-                    .into_response();
-            }}
-            (
-                StatusCode::OK,
-                axum::Json(json!({{
-                    "as_of": as_of,
-                    "image": serde_json::Value::Object(image),
-                }})),
-            )
-                .into_response()
         }}
     }}
+    if let Some(at) = deleted_at {{
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({{
+                "error": "subject_deleted_before_as_of",
+                "deleted_at": at,
+            }})),
+        )
+            .into_response();
+    }}
+    (
+        StatusCode::OK,
+        axum::Json(json!({{
+            "as_of": as_of,
+            "image": serde_json::Value::Object(image),
+        }})),
+    )
+        .into_response()
 }}
 
 /// The answer to a trail read that failed: a database that cannot answer (a pool
 /// that cannot hand out a connection, a lost connection, a server shutting down)
 /// is the service being unavailable, anything else a failed read.
 /// The database's own sentence is logged, never sent.
-fn {snake}_history_failure(e: sqlx::Error) -> axum::response::Response {{
+fn {snake}_history_failure(e: &sqlx::Error) -> axum::response::Response {{
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     tracing::error!(target: "backbone::history", error = %e, "history read failed");
-    let (status, error) = if backbone_orm::db_fault::is_unavailable(&e) {{
+    let (status, error) = if backbone_orm::db_fault::is_unavailable(e) {{
         (StatusCode::SERVICE_UNAVAILABLE, "history_pool_unavailable")
     }} else {{
         (StatusCode::INTERNAL_SERVER_ERROR, "history_read")
@@ -593,6 +605,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
 "#,
             Model = model.name,
             snake = model_snake,
+            upper = model_snake.to_uppercase(),
             table = table,
             plural = plural,
             sql_list = sql_list,
@@ -632,6 +645,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
         // permission (401 with no AuthContext, 403 `permission_required` with one that lacks it).
         writeln!(output, "/// The permissions this entity's generic routes require: `{}:<action>` for `read`, `create`,", model_snake).unwrap();
         writeln!(output, "/// `update`, `delete`, `restore` and `purge`, with any rename the schema's `requires:` declares.").unwrap();
+        writeln!(output, "#[must_use]").unwrap();
         writeln!(output, "pub fn {}_permissions() -> backbone_core::http::CrudPermissions {{", model_snake).unwrap();
         writeln!(output, "    backbone_core::http::CrudPermissions::new({:?})", model_snake).unwrap();
         if let Some(module) = module {
@@ -657,7 +671,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
 
         writeln!(
             output,
-            "/// Create Axum router with all 16 Backbone endpoints for {}.",
+            "/// Create Axum router with all 16 Backbone endpoints for `{}`.",
             model.name
         )
         .unwrap();
@@ -668,71 +682,71 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
         writeln!(output, "/// |--------|------|-------------|").unwrap();
         writeln!(
             output,
-            "/// | GET | /{} | List with pagination |",
+            "/// | GET | `/{}` | List with pagination |",
             model_plural
         )
         .unwrap();
-        writeln!(output, "/// | POST | /{} | Create new |", model_plural).unwrap();
-        writeln!(output, "/// | GET | /{}/:id | Get by ID |", model_plural).unwrap();
-        writeln!(output, "/// | PUT | /{}/:id | Full update |", model_plural).unwrap();
+        writeln!(output, "/// | POST | `/{}` | Create new |", model_plural).unwrap();
+        writeln!(output, "/// | GET | `/{}/:id` | Get by ID |", model_plural).unwrap();
+        writeln!(output, "/// | PUT | `/{}/:id` | Full update |", model_plural).unwrap();
         writeln!(
             output,
-            "/// | PATCH | /{}/:id | Partial update |",
-            model_plural
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "/// | DELETE | /{}/:id | Soft delete |",
+            "/// | PATCH | `/{}/:id` | Partial update |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | POST | /{}/bulk | Bulk create |",
-            model_plural
-        )
-        .unwrap();
-        writeln!(output, "/// | POST | /{}/upsert | Upsert |", model_plural).unwrap();
-        writeln!(
-            output,
-            "/// | GET | /{}/trash | List deleted |",
+            "/// | DELETE | `/{}/:id` | Soft delete |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | POST | /{}/:id/restore | Restore |",
+            "/// | POST | `/{}/bulk` | Bulk create |",
+            model_plural
+        )
+        .unwrap();
+        writeln!(output, "/// | POST | `/{}/upsert` | Upsert |", model_plural).unwrap();
+        writeln!(
+            output,
+            "/// | GET | `/{}/trash` | List deleted |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | DELETE | /{}/empty | Empty trash |",
+            "/// | POST | `/{}/:id/restore` | Restore |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | GET | /{}/:id/deleted | Get deleted by ID |",
+            "/// | DELETE | `/{}/empty` | Empty trash |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | DELETE | /{}/trash/:id | Permanent delete from trash |",
+            "/// | GET | `/{}/:id/deleted` | Get deleted by ID |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | GET | /{}/count | Count active entities |",
+            "/// | DELETE | `/{}/trash/:id` | Permanent delete from trash |",
             model_plural
         )
         .unwrap();
         writeln!(
             output,
-            "/// | GET | /{}/trash/count | Count deleted entities |",
+            "/// | GET | `/{}/count` | Count active entities |",
+            model_plural
+        )
+        .unwrap();
+        writeln!(
+            output,
+            "/// | GET | `/{}/trash/count` | Count deleted entities |",
             model_plural
         )
         .unwrap();
@@ -771,7 +785,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
         // Read-only routes (public-safe)
         writeln!(
             output,
-            "/// Create Axum router with only the read (GET) endpoints for {}.",
+            "/// Create Axum router with only the read (GET) endpoints for `{}`.",
             model.name
         )
         .unwrap();
@@ -806,7 +820,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
         // Write-only routes (intended for use behind auth)
         writeln!(
             output,
-            "/// Create Axum router with only the write (mutation) endpoints for {}.",
+            "/// Create Axum router with only the write (mutation) endpoints for `{}`.",
             model.name
         )
         .unwrap();
@@ -1013,14 +1027,14 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
 
             writeln!(
                 output,
-                "/// Execute {} transition on a {}.",
+                "/// Execute the `{}` transition on a `{}`.",
                 transition.name, model.name
             )
             .unwrap();
             writeln!(output, "///").unwrap();
             writeln!(
                 output,
-                "/// POST /{}/:id/transitions/{}",
+                "/// `POST /{}/:id/transitions/{}`",
                 model_plural, transition_snake
             )
             .unwrap();
@@ -1156,7 +1170,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
             // stable code, and the states it was asked to move between.
             writeln!(output, "        let refusal = backbone_core::service::ServiceError::Violations(vec![backbone_core::Violation::new({:?}, \"transition_not_allowed\", {:?})", status_field, format!("{} is not allowed from the current state", transition.name)).unwrap();
             writeln!(output, "            .with_param(\"transition\", {:?})", transition.name).unwrap();
-            writeln!(output, "            .with_param(\"from\", serde_json::to_value(&entity.{}).unwrap_or_default())", status_field).unwrap();
+            writeln!(output, "            .with_param(\"from\", serde_json::to_value(entity.{}).unwrap_or_default())", status_field).unwrap();
             let to_param = if transition.to == crate::ast::NULL_STATE {
                 "serde_json::Value::Null".to_string()
             } else {
@@ -1198,7 +1212,8 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
                 writeln!(output).unwrap();
             }
 
-            writeln!(output, "    // Apply transition via partial update").unwrap();
+            // The write path's future is large; boxing it keeps the handler's own future small.
+            writeln!(output, "    // Apply transition via partial update (the write future is boxed: it is large)").unwrap();
             writeln!(
                 output,
                 "    let mut fields: HashMap<String, serde_json::Value> = HashMap::new();"
@@ -1221,7 +1236,7 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
             // The write runs as the verb, so the rule keeping the state field verbs-only lets it through.
             writeln!(
                 output,
-                "    match backbone_core::write_guard::as_transition({:?}, service.partial_update(&id, fields)).await {{",
+                "    match Box::pin(backbone_core::write_guard::as_transition({:?}, service.partial_update(&id, fields))).await {{",
                 transition.name
             )
             .unwrap();
@@ -1440,7 +1455,7 @@ impl Generator for HandlerGenerator {
         writeln!(mod_content, "//!").unwrap();
         writeln!(
             mod_content,
-            "//! These handlers use Axum and backbone-core's BackboneCrudHandler"
+            "//! These handlers use Axum and backbone-core's `BackboneCrudHandler`"
         )
         .unwrap();
         writeln!(
@@ -1624,7 +1639,7 @@ mod tests {
         HandlerGenerator::new().write_transition_handlers(&mut out, &model, "TicketState", &sm, Some(&schema)).unwrap();
         assert!(!out.contains("Transition not allowed from current state"), "{out}");
         assert!(out.contains("backbone_core::Violation::new(\"status\", \"transition_not_allowed\", \"resolve is not allowed from the current state\")"), "{out}");
-        assert!(out.contains(".with_param(\"from\", serde_json::to_value(&entity.status).unwrap_or_default())"), "{out}");
+        assert!(out.contains(".with_param(\"from\", serde_json::to_value(entity.status).unwrap_or_default())"), "{out}");
         assert!(out.contains(".with_param(\"to\", \"resolved\")]);"), "{out}");
         assert!(out.contains("backbone_core::Violation::new(\"status\", \"transition_guard_failed\", \"The resolve transition's guard does not hold: amount <= 1000\")"), "{out}");
         assert!(out.contains(".with_param(\"guard\", \"amount <= 1000\")]);"), "{out}");
@@ -1842,7 +1857,7 @@ mod tests {
         let mut out = String::new();
         HandlerGenerator::new()
             .write_history_route(&mut out, &Model { name: "Ledger".into(), attributes: vec![crate::ast::Attribute::new("audited")], ..Default::default() });
-        assert!(out.contains("backbone_orm::db_fault::is_unavailable(&e)"), "{out}");
+        assert!(out.contains("backbone_orm::db_fault::is_unavailable(e)"), "{out}");
         assert!(!out.contains("sqlx::Error::PoolTimedOut"), "a pool timeout is only one of the outages: {out}");
         assert!(out.contains("(StatusCode::SERVICE_UNAVAILABLE, \"history_pool_unavailable\")"), "{out}");
     }
@@ -2121,6 +2136,101 @@ mod tests {
     // Note: domain event enums (UserEvent, DomainEvent impl, feature gating) are emitted
     // by the dedicated events generator (src/generators/events.rs), not the handler
     // generator, and are covered by that generator's own tests.
+
+    /// The emitted file is clippy-pedantic clean: no glob import, merged identical error arms,
+    /// `#[must_use]` on the permissions factory, and every identifier in a doc comment in backticks.
+    #[test]
+    fn the_emitted_handler_carries_no_pedantic_finding_of_its_own() {
+        let mut schema = create_test_schema();
+        schema.schema.models[0].name = "StoreComplaintPolicy".to_string();
+        let output = HandlerGenerator::new().generate(&schema).unwrap();
+        let handler = &output.files[&PathBuf::from("src/presentation/http/store_complaint_policy_handler.rs")];
+
+        assert!(!handler.contains("::*;"), "no wildcard import: {handler}");
+        assert!(handler.contains("use crate::domain::entity::StoreComplaintPolicy;"), "{handler}");
+        assert!(
+            handler.contains("ServiceError::Validation(ref msg) | ServiceError::AlreadyExists(ref msg) => Self::Validation(msg.clone()),"),
+            "identical arms share one: {handler}"
+        );
+        assert!(handler.contains("#[must_use]\npub fn store_complaint_policy_permissions()"), "{handler}");
+        assert!(handler.contains("//! `StoreComplaintPolicy` REST handlers"), "{handler}");
+        assert!(handler.contains("backbone-core's `BackboneCrudHandler`"), "{handler}");
+        assert!(handler.contains("endpoints for `StoreComplaintPolicy`."), "{handler}");
+        assert!(handler.contains("/// | GET | `/store_complaint_policies/:id` | Get by ID |"), "{handler}");
+        assert!(!handler.contains("/// | GET | /store_complaint_policies"), "route paths are in backticks: {handler}");
+        let index = &output.files[&PathBuf::from("src/presentation/http/mod.rs")];
+        assert!(index.contains("backbone-core's `BackboneCrudHandler`"), "{index}");
+    }
+
+    /// The history route is split into small functions with the subject type as a module
+    /// constant, so no emitted function is long and no item follows a statement; the failure
+    /// helper borrows its error instead of taking it by value.
+    #[test]
+    fn the_history_route_is_split_into_short_functions() {
+        let mut schema = create_test_schema();
+        schema.schema.models.push(Model {
+            name: "Ledger".to_string(),
+            attributes: vec![crate::ast::Attribute::new("audited")],
+            fields: vec![Field {
+                name: "id".to_string(),
+                type_ref: TypeRef::Primitive(PrimitiveType::Uuid),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let output = HandlerGenerator::new().generate(&schema).unwrap();
+        let handler = &output.files[&PathBuf::from("src/presentation/http/ledger_handler.rs")];
+
+        assert!(handler.contains("\nconst LEDGER_HISTORY_SUBJECT_TYPE: &str = "), "{handler}");
+        assert!(!handler.contains("    const SUBJECT_TYPE"), "no item after a statement: {handler}");
+        assert!(handler.contains("async fn ledger_history_entries(pool: &sqlx::PgPool, subject_id: &str)"), "{handler}");
+        assert!(handler.contains("async fn ledger_history_as_of("), "{handler}");
+        assert!(handler.contains("fn ledger_history_failure(e: &sqlx::Error)"), "{handler}");
+        assert!(handler.contains("rows.first().map_or(0, |r| r.get(\"total\"))"), "{handler}");
+        assert!(!handler.contains(".map(|r| r.get(\"total\")).unwrap_or(0)"), "{handler}");
+
+        // The three answers keep their shapes and codes.
+        for kept in ["history_before_subject", "subject_deleted_before_as_of", "history_pool_unavailable", "history_read"] {
+            assert!(handler.contains(kept), "{kept} stays in the surface");
+        }
+
+        // No emitted function runs past clippy's 100-line limit.
+        let mut depth_start: Option<(usize, &str)> = None;
+        for (i, line) in handler.lines().enumerate() {
+            if line.starts_with("pub async fn ") || line.starts_with("async fn ") || line.starts_with("fn ") || line.starts_with("pub fn ") {
+                depth_start = Some((i, line));
+            }
+            if line == "}" {
+                if let Some((start, head)) = depth_start.take() {
+                    assert!(i - start < 100, "`{head}` runs {} lines", i - start);
+                }
+            }
+        }
+    }
+
+    /// A transition boxes the write future (it is large) and reads the stored state by value
+    /// into the refusal's params.
+    #[test]
+    fn a_transition_boxes_its_large_write_future() {
+        use crate::ast::hook::{StateMachine, Transition};
+        let sm = StateMachine {
+            field: "status".to_string(),
+            transitions: vec![Transition { name: "revoke".into(), from: vec!["active".into()], to: "revoked".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let model = Model {
+            name: "Session".into(),
+            fields: vec![Field { name: "status".into(), type_ref: TypeRef::Custom("SessionStatus".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut out = String::new();
+        HandlerGenerator::new().write_transition_handlers(&mut out, &model, "SessionState", &sm, None).unwrap();
+        assert!(out.contains("match Box::pin(backbone_core::write_guard::as_transition(\"revoke\", service.partial_update(&id, fields))).await {"), "{out}");
+        assert!(out.contains("serde_json::to_value(entity.status)"), "{out}");
+        assert!(!out.contains("serde_json::to_value(&entity.status)"), "{out}");
+        assert!(out.contains("/// Execute the `revoke` transition on a `Session`."), "{out}");
+        assert!(out.contains("/// `POST /sessions/:id/transitions/revoke`"), "{out}");
+    }
 
     #[test]
     fn test_pluralize() {
