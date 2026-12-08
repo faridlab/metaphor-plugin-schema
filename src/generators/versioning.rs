@@ -109,6 +109,29 @@ impl VersioningGenerator {
         self
     }
 
+    /// A `match self { .. }` block with one arm per distinct body: versions whose body is the
+    /// same share an arm (`Self::V1 | Self::V2 => false`), so the emitted match has no
+    /// identical arms.
+    fn grouped_arms(&self, body: impl Fn(&ApiVersion) -> String) -> String {
+        let mut groups: Vec<(String, Vec<u32>)> = Vec::new();
+        for version in &self.versions {
+            let text = body(version);
+            match groups.iter_mut().find(|(b, _)| *b == text) {
+                Some((_, majors)) => majors.push(version.major),
+                None => groups.push((text, vec![version.major])),
+            }
+        }
+        let arms = groups
+            .iter()
+            .map(|(text, majors)| {
+                let pattern: Vec<String> = majors.iter().map(|m| format!("Self::V{m}")).collect();
+                format!("            {} => {text},\n", pattern.join(" | "))
+            })
+            .collect::<Vec<String>>()
+            .concat();
+        format!("        match self {{\n{arms}        }}\n")
+    }
+
     /// Generate version constants and configuration
     fn generate_version_config(&self, schema: &ResolvedSchema) -> String {
         let mut output = String::new();
@@ -202,6 +225,7 @@ impl VersioningGenerator {
         // ApiVersion impl
         writeln!(output, "impl ApiVersion {{").unwrap();
         writeln!(output, "    /// Get version as string (e.g., \"v1\")").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn as_str(&self) -> &'static str {{").unwrap();
         writeln!(output, "        match self {{").unwrap();
         for version in &self.versions {
@@ -217,6 +241,7 @@ impl VersioningGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "    /// Get major version number").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn major(&self) -> u32 {{").unwrap();
         writeln!(output, "        match self {{").unwrap();
         for version in &self.versions {
@@ -232,63 +257,37 @@ impl VersioningGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "    /// Check if this version is deprecated").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn is_deprecated(&self) -> bool {{").unwrap();
-        writeln!(output, "        match self {{").unwrap();
-        for version in &self.versions {
-            writeln!(
-                output,
-                "            Self::V{} => {},",
-                version.major, version.deprecated
-            )
-            .unwrap();
-        }
-        writeln!(output, "        }}").unwrap();
+        output.push_str(&self.grouped_arms(|v| v.deprecated.to_string()));
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
 
         writeln!(output, "    /// Get deprecation message if deprecated").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn deprecation_message(&self) -> Option<&'static str> {{"
         )
         .unwrap();
-        writeln!(output, "        match self {{").unwrap();
-        for version in &self.versions {
-            if let Some(msg) = &version.deprecation_message {
-                writeln!(
-                    output,
-                    "            Self::V{} => Some(\"{}\"),",
-                    version.major, msg
-                )
-                .unwrap();
-            } else {
-                writeln!(output, "            Self::V{} => None,", version.major).unwrap();
-            }
-        }
-        writeln!(output, "        }}").unwrap();
+        output.push_str(&self.grouped_arms(|v| match &v.deprecation_message {
+            Some(msg) => format!("Some(\"{msg}\")"),
+            None => "None".to_string(),
+        }));
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
 
         writeln!(output, "    /// Get sunset date if deprecated").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn sunset_date(&self) -> Option<&'static str> {{"
         )
         .unwrap();
-        writeln!(output, "        match self {{").unwrap();
-        for version in &self.versions {
-            if let Some(date) = &version.sunset_date {
-                writeln!(
-                    output,
-                    "            Self::V{} => Some(\"{}\"),",
-                    version.major, date
-                )
-                .unwrap();
-            } else {
-                writeln!(output, "            Self::V{} => None,", version.major).unwrap();
-            }
-        }
-        writeln!(output, "        }}").unwrap();
+        output.push_str(&self.grouped_arms(|v| match &v.sunset_date {
+            Some(date) => format!("Some(\"{date}\")"),
+            None => "None".to_string(),
+        }));
         writeln!(output, "    }}").unwrap();
         writeln!(output, "}}").unwrap();
         writeln!(output).unwrap();
@@ -423,6 +422,7 @@ impl VersioningGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "    /// Add routes for a specific version").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn version(mut self, version: ApiVersion, router: Router<S>) -> Self {{"
@@ -478,6 +478,7 @@ impl VersioningGenerator {
             "/// Create a versioned path from base path and version"
         )
         .unwrap();
+        output.push_str("#[must_use]\n");
         writeln!(
             output,
             "pub fn versioned_path(base: &str, version: ApiVersion) -> String {{"
@@ -488,6 +489,7 @@ impl VersioningGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "/// Create a versioned path with resource").unwrap();
+        output.push_str("#[must_use]\n");
         writeln!(output, "pub fn versioned_resource_path(base: &str, version: ApiVersion, resource: &str) -> String {{").unwrap();
         writeln!(
             output,
@@ -886,7 +888,7 @@ impl VersioningGenerator {
         .unwrap();
         writeln!(
             output,
-            "            version.deprecation_message().map(|s| s.to_string())"
+            "            version.deprecation_message().map(ToString::to_string)"
         )
         .unwrap();
         writeln!(output, "        }} else {{").unwrap();
@@ -1224,5 +1226,83 @@ mod tests {
         assert!(version_file.contains("V2"));
         assert!(version_file.contains("#[deprecated]"));
         assert!(version_file.contains("Use v2 instead"));
+    }
+
+    fn version_file(generator: &VersioningGenerator) -> String {
+        let output = generator.generate(&create_test_schema()).unwrap();
+        output.files[&PathBuf::from("src/presentation/versioning/version.rs")].clone()
+    }
+
+    /// The accessors and builders the module emits are `#[must_use]`.
+    #[test]
+    fn the_emitted_accessors_and_builders_are_must_use() {
+        let output = VersioningGenerator::new()
+            .generate(&create_test_schema())
+            .unwrap();
+        let version = &output.files[&PathBuf::from("src/presentation/versioning/version.rs")];
+        for f in [
+            "as_str(&self)",
+            "major(&self)",
+            "is_deprecated(&self)",
+            "deprecation_message(&self)",
+            "sunset_date(&self)",
+        ] {
+            assert!(
+                version.contains(&format!("#[must_use]\n    pub fn {f}")),
+                "{f}: {version}"
+            );
+        }
+        let router = &output.files[&PathBuf::from("src/presentation/versioning/version_router.rs")];
+        assert!(
+            router.contains("#[must_use]\n    pub fn version(mut self"),
+            "{router}"
+        );
+        assert!(
+            router.contains("#[must_use]\npub fn versioned_path("),
+            "{router}"
+        );
+        assert!(
+            router.contains("#[must_use]\npub fn versioned_resource_path("),
+            "{router}"
+        );
+        let compat = &output.files[&PathBuf::from("src/presentation/versioning/version_compat.rs")];
+        assert!(compat.contains(".map(ToString::to_string)"), "{compat}");
+        assert!(!compat.contains("|s| s.to_string()"), "{compat}");
+    }
+
+    /// Versions with the same answer share one arm, so the emitted `match` never has two
+    /// identical arms.
+    #[test]
+    fn versions_with_the_same_answer_share_a_match_arm() {
+        let v = |major, deprecated: bool| ApiVersion {
+            major,
+            minor: None,
+            deprecated,
+            deprecation_message: deprecated.then(|| "Use v3".to_string()),
+            sunset_date: None,
+        };
+        let out = version_file(&VersioningGenerator::new().with_versions(vec![
+            v(1, true),
+            v(2, true),
+            v(3, false),
+        ]));
+        assert!(out.contains("Self::V1 | Self::V2 => true,"), "{out}");
+        assert!(out.contains("Self::V3 => false,"), "{out}");
+        assert!(
+            out.contains("Self::V1 | Self::V2 => Some(\"Use v3\"),"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Self::V1 | Self::V2 | Self::V3 => None,"),
+            "{out}"
+        );
+    }
+
+    /// A single version still emits one arm per accessor.
+    #[test]
+    fn a_single_version_emits_one_arm() {
+        let out = version_file(&VersioningGenerator::new());
+        assert!(out.contains("            Self::V1 => false,\n"), "{out}");
+        assert!(out.contains("            Self::V1 => None,\n"), "{out}");
     }
 }
