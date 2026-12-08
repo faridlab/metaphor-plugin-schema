@@ -6,13 +6,11 @@ src/commands/schema/discovery.rs
 src/commands/schema/doctor.rs
 src/commands/schema/events_check.rs
 src/commands/schema/generate/extensions.rs
-src/commands/schema/generate/load.rs
 src/commands/schema/generate/mod.rs
 src/commands/schema/generate/reach.rs
 src/commands/schema/generate/stabilize.rs
 src/commands/schema/generate/write.rs
 src/commands/schema/merge/custom_blocks/mod.rs
-src/commands/schema/merge/mod.rs
 src/commands/schema/migrations.rs
 src/commands/schema/mod.rs
 src/commands/schema/module_loader.rs
