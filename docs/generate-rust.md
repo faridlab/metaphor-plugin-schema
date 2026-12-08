@@ -487,6 +487,22 @@ content cap. Use them for impl-block extensions that can include nested
 | Any `.rs` file with `// <<< CUSTOM`       | Block-aware Rust merge (anchor + placement heuristic)   |
 | Migration files (`migrations/*.{up,down}.sql`) | Identity-based dedup (see below)                   |
 
+### Formatting
+
+Every generated `.rs` file is written rustfmt-clean. rustfmt runs from the output
+root (so its `rust-toolchain.toml` and `rustfmt.toml` apply) with the edition of its
+`Cargo.toml`, the way `cargo fmt` runs it, so a consumer's `cargo fmt --check`
+passes on generated code. The generated text is formatted before the CUSTOM merge,
+and so is the file on disk it merges with, so the merge pairs slots between two
+texts in the same layout; a merged result that differs is formatted once more.
+Generating twice writes the same bytes. A formatting that would move code across a
+CUSTOM marker is refused and that file is written as merged, with a warning.
+
+Without rustfmt, files are written unformatted and the run says so once.
+prettyplease is not a fallback: it drops non-doc comments, CUSTOM markers included,
+and its layout is not rustfmt's. To format a tree generated before this, without
+regenerating it, run `metaphor schema fmt`.
+
 ### Migration identity and timestamp stabilization
 
 Migration filenames are timestamped on every regen
