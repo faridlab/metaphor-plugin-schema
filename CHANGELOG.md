@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.44.2] - 2026-12-08
+
 ### Fixed
 
 - **A generated handler's error enum no longer echoes database or internal error text, and answers
