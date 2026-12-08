@@ -7,6 +7,26 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.44.5] - 2026-12-09
+
+### Added
+
+- **`crud_mount` in `metaphor.codegen.yaml`** says where the app mounts its generated CRUD routes, so the
+  generated integration-test suites (and their parent-seeding calls) call the real path. Absent, the default
+  stays `/api/v1/<schema segment>/<collection>`; `""` means the router's root; any other value is a prefix
+  such as `/api`. A value that is not empty and lacks a leading `/`, or ends with `/`, is rejected.
+
+### Fixed
+
+- **`generate --models` writes only the selected models' enums.** Before, every enum in the module was
+  written, with its `pub mod`/`pub use` lines, even for models outside the filter. An enum is kept when a
+  selected model's field (or a custom type it uses) names it, or when it is declared in a selected model's file.
+- **Regenerating a `mod.rs` no longer duplicates imports.** An old grouped `pub use a::{B, C};` whose paths
+  the new one-per-line output covers is no longer carried into the CUSTOM block; a partly covered group keeps
+  only its hand-added paths.
+- **Long write guards carry a reasoned allow.** A generated guard `check` with more than five checks gets
+  `#[allow(clippy::too_many_lines, reason = "...")]`, so it passes `clippy::pedantic`.
+
 ## [0.44.4] - 2026-12-08
 
 ### Added
