@@ -159,7 +159,11 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
     let snake = to_snake_case(name);
     let methods = hand_methods(schema, model);
     let mut out = String::new();
-    writeln!(out, "//! The hand-written half of the triggers of {name}.").unwrap();
+    writeln!(
+        out,
+        "//! The hand-written half of the triggers of `{name}`."
+    )
+    .unwrap();
     writeln!(out, "//!").unwrap();
     writeln!(
         out,
@@ -175,7 +179,7 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
     writeln!(out, "//! An effect outside the database (mail, HTTP) is staged as an event for the relay, never performed here.").unwrap();
     if methods.is_empty() {
         writeln!(out, "//!").unwrap();
-        writeln!(out, "//! Every action of {name}'s triggers compiles, so nothing is left for hand code: `{name}TriggersImpl` is empty.").unwrap();
+        writeln!(out, "//! Every action of `{name}`'s triggers compiles, so nothing is left for hand code: `{name}TriggersImpl` is empty.").unwrap();
     } else {
         writeln!(out, "//!").unwrap();
         writeln!(out, "//! Implement it in `{snake}_triggers.ext.rs`, beside this file; the module declares it when it exists. The").unwrap();
@@ -203,18 +207,18 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
         writeln!(out, "//! ```").unwrap();
     }
     writeln!(out).unwrap();
-    writeln!(out, "#[allow(unused_imports)]").unwrap();
+    out.push_str("#[allow(unused_imports, reason = \"a trigger trait starts from one import block, and not every trait uses all of it\")]\n");
     writeln!(out, "use async_trait::async_trait;").unwrap();
-    writeln!(out, "#[allow(unused_imports)]").unwrap();
+    out.push_str("#[allow(unused_imports, reason = \"a trigger trait starts from one import block, and not every trait uses all of it\")]\n");
     writeln!(out, "use backbone_core::write_hooks::WriteCtx;").unwrap();
-    writeln!(out, "#[allow(unused_imports)]").unwrap();
+    out.push_str("#[allow(unused_imports, reason = \"a trigger trait starts from one import block, and not every trait uses all of it\")]\n");
     writeln!(out, "use backbone_core::{{ServiceError, ServiceResult}};").unwrap();
     writeln!(out).unwrap();
     writeln!(out, "use crate::domain::entity::{name};").unwrap();
     writeln!(out).unwrap();
-    writeln!(out, "/// The actions of {name}'s triggers that only Rust can perform, one required method each.").unwrap();
+    writeln!(out, "/// The actions of `{name}`'s triggers that only Rust can perform, one required method each.").unwrap();
     // Method names are `<key>__<action>`: the double underscore keeps the trigger and the action readable.
-    writeln!(out, "#[allow(non_snake_case)]").unwrap();
+    out.push_str("#[allow(non_snake_case, reason = \"trigger methods are named <key>__<action> so a trigger and its action stay readable\")]\n");
     writeln!(out, "#[async_trait]").unwrap();
     writeln!(out, "pub trait {name}Triggers: Send + Sync {{").unwrap();
     for (i, m) in methods.iter().enumerate() {
@@ -223,7 +227,7 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
         }
         writeln!(
             out,
-            "    /// `{}` ({}): `{}`",
+            "    /// `{}` (`{}`): `{}`",
             m.key,
             m.source,
             m.text.replace('\n', " ")
@@ -240,7 +244,7 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
     writeln!(out, "}}").unwrap();
     if methods.is_empty() {
         writeln!(out).unwrap();
-        writeln!(out, "/// The triggers of {name} need no hand code.").unwrap();
+        writeln!(out, "/// The triggers of `{name}` need no hand code.").unwrap();
         writeln!(out, "#[derive(Default)]").unwrap();
         writeln!(out, "pub struct {name}TriggersImpl;").unwrap();
         writeln!(out).unwrap();
@@ -255,7 +259,7 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
     if !scheduled.is_empty() {
         let upper = snake.to_uppercase();
         writeln!(out).unwrap();
-        writeln!(out, "/// The scheduled entries of {name}'s triggers. The composing service's scheduler runs each with").unwrap();
+        writeln!(out, "/// The scheduled entries of `{name}`'s triggers. The composing service's scheduler runs each with").unwrap();
         writeln!(out, "/// [`run_{snake}_scheduled`] at its schedule.").unwrap();
         writeln!(
             out,
@@ -274,7 +278,7 @@ pub fn trait_file(schema: &ModuleSchema, model: &Model) -> Option<String> {
         }
         writeln!(out, "];").unwrap();
         writeln!(out).unwrap();
-        writeln!(out, "/// Run the scheduled entry `name` of {name}: its required method, with a context for a job (no actor).").unwrap();
+        writeln!(out, "/// Run the scheduled entry `name` of `{name}`: its required method, with a context for a job (no actor).").unwrap();
         writeln!(out, "/// Returns `false` when `name` is no entry.").unwrap();
         writeln!(out, "pub async fn run_{snake}_scheduled(hand: &dyn {name}Triggers, name: &str) -> ServiceResult<bool> {{").unwrap();
         writeln!(
@@ -632,11 +636,11 @@ pub fn hook_code(schema: &ModuleSchema, model: &Model) -> HookCode {
                 let f = fire_name(t);
                 let needs_old = c.reads.old;
                 writeln!(fires_code).unwrap();
-                writeln!(fires_code, "    /// Run `{}` ({}): called by the hand verb that is its moment, inside the verb's transaction,", t.key, t.source).unwrap();
+                writeln!(fires_code, "    /// Run `{}` (`{}`): called by the hand verb that is its moment, inside the verb's transaction,", t.key, t.source).unwrap();
                 writeln!(fires_code, "    /// with the row as it now stands.").unwrap();
                 writeln!(
                     fires_code,
-                    "    #[allow(unused_variables, unused_assignments)]"
+                    "    #[allow(unused_variables, unused_assignments, reason = \"a fire method binds the write and the subject even when its actions read neither\")]"
                 )
                 .unwrap();
                 writeln!(fires_code, "    pub async fn {f}(&self, write: &WriteCtx, subject: &{name}) -> ServiceResult<()> {{").unwrap();
@@ -834,9 +838,23 @@ mod tests {
             "no method has a default body"
         );
         assert!(
-            file.contains("#[allow(non_snake_case)]\n#[async_trait]\npub trait TicketTriggers"),
+            file.contains("reason = \"trigger methods are named <key>__<action> so a trigger and its action stay readable\")]\n#[async_trait]\npub trait TicketTriggers"),
             "the `<key>__<action>` names must not warn"
         );
+    }
+
+    #[test]
+    fn every_allow_the_trigger_trait_emits_says_why() {
+        let s = schema(HOOK);
+        let file = trait_file(&s, &s.models[0]).expect("a model with triggers");
+        let allows: Vec<&str> = file.lines().filter(|l| l.contains("allow(")).collect();
+        assert!(!allows.is_empty(), "{file}");
+        for line in allows {
+            assert!(
+                line.contains("reason = "),
+                "an allow without a reason: {line}"
+            );
+        }
     }
 
     #[test]

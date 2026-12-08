@@ -52,7 +52,7 @@ impl SeederGenerator {
 
         writeln!(
             output,
-            "//! Database seeders for the {} module",
+            "//! Database seeders for the `{}` module",
             module_name
         )
         .unwrap();
@@ -220,7 +220,7 @@ impl SeederGenerator {
         // reference, so it is always qualified.
         let table_name = model.qualified_table_name();
 
-        writeln!(output, "//! {} seeder", pascal_name).unwrap();
+        writeln!(output, "//! `{}` seeder", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -230,7 +230,7 @@ impl SeederGenerator {
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
-            "//! Seeds initial {} data into the database.",
+            "//! Seeds initial `{}` data into the database.",
             pascal_name
         )
         .unwrap();
@@ -257,7 +257,7 @@ impl SeederGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// Seeder for {}", snake_name).unwrap();
+        writeln!(output, "/// Seeder for `{}`", snake_name).unwrap();
         writeln!(output, "pub struct Seed{}Seeder;", pascal_name).unwrap();
         writeln!(output).unwrap();
 
@@ -426,7 +426,7 @@ impl SeederGenerator {
 
         writeln!(
             output,
-            "//! Database seeder binary for module: {}",
+            "//! Database seeder binary for module: `{}`",
             module_name
         )
         .unwrap();
@@ -439,13 +439,13 @@ impl SeederGenerator {
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
-            "//! Run with: cargo run --bin {}-seeder",
+            "//! Run with: `cargo run --bin {}-seeder`",
             module_name
         )
         .unwrap();
         writeln!(
             output,
-            "//! Or via CLI: backbone seed run --module {}",
+            "//! Or via CLI: `backbone seed run --module {}`",
             module_name
         )
         .unwrap();

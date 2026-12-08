@@ -49,9 +49,11 @@ impl RoutesComposerGenerator {
         let mut output = String::new();
         let module_name = &schema.schema.name;
         let pascal_name = to_pascal_case(module_name);
+        // A module named `reelay-service` still needs an identifier for its function names.
+        let fn_module = module_name.replace('-', "_");
 
         // Header
-        writeln!(output, "//! {} Module Routes", pascal_name).unwrap();
+        writeln!(output, "//! `{}` module routes", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -133,7 +135,7 @@ impl RoutesComposerGenerator {
 
         writeln!(
             output,
-            "/// Create stateless routes for the {} module.",
+            "/// Create stateless routes for the `{}` module.",
             pascal_name
         )
         .unwrap();
@@ -194,7 +196,7 @@ impl RoutesComposerGenerator {
         // invariants mounts THIS instead of `create_stateless_routes`, and merges its own validated-write
         // endpoints onto it — `create_readonly_{name}_routes(m).merge(my_validated_writes)`. (A distinct name
         // from any hand-authored `create_guarded_{name}_routes`, so both can coexist / layer.)
-        writeln!(output, "/// Read-only routes for the {} module — every entity mounted READ-ONLY (the guarded base).", pascal_name).unwrap();
+        writeln!(output, "/// Read-only routes for the `{}` module — every entity mounted READ-ONLY (the guarded base).", pascal_name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -206,11 +208,11 @@ impl RoutesComposerGenerator {
             "/// validation; this exposes only reads, so generic mutation can't bypass a write"
         )
         .unwrap();
-        writeln!(output, "/// service's invariants. Extend it: `create_readonly_{}_routes(m).merge(my_validated_writes)`.", module_name).unwrap();
+        writeln!(output, "/// service's invariants. Extend it: `create_readonly_{}_routes(m).merge(my_validated_writes)`.", fn_module).unwrap();
         writeln!(
             output,
             "pub fn create_readonly_{}_routes(module: &crate::{}Module) -> Router<()> {{",
-            module_name, pascal_name
+            fn_module, pascal_name
         )
         .unwrap();
         writeln!(output, "    Router::new()").unwrap();
@@ -229,7 +231,7 @@ impl RoutesComposerGenerator {
         // Convenience function
         writeln!(
             output,
-            "/// Get all routes (stateless) for the {} module.",
+            "/// Get all routes (stateless) for the `{}` module.",
             pascal_name
         )
         .unwrap();
@@ -272,14 +274,14 @@ impl RoutesComposerGenerator {
 
         writeln!(
             output,
-            "/// Create stateful routes for the {} module.",
+            "/// Create stateful routes for the `{}` module.",
             pascal_name
         )
         .unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
-            "/// These routes require AppState and support custom handlers"
+            "/// These routes require `AppState` and support custom handlers"
         )
         .unwrap();
         writeln!(
@@ -366,7 +368,7 @@ impl RoutesComposerGenerator {
         .unwrap();
         writeln!(
             output,
-            "    let crud_routes_stateful: Router<AppState> = crud_routes.with_state(()).into();"
+            "    let crud_routes_stateful: Router<AppState> = crud_routes.with_state(());"
         )
         .unwrap();
         writeln!(output).unwrap();
@@ -380,7 +382,7 @@ impl RoutesComposerGenerator {
         // Get routes with state
         writeln!(
             output,
-            "/// Get all routes (stateful) for the {} module.",
+            "/// Get all routes (stateful) for the `{}` module.",
             pascal_name
         )
         .unwrap();
@@ -468,5 +470,66 @@ mod tests {
         assert_eq!(to_snake_case("UserProfile"), "user_profile");
         assert_eq!(to_snake_case("CorporateSLA"), "corporate_sla");
         assert_eq!(to_snake_case("HTTPRequest"), "http_request");
+    }
+
+    fn rendered(module: &str) -> String {
+        let mut schema = crate::ast::ModuleSchema::new(module);
+        schema.models.push(crate::ast::Model {
+            name: "Payout".to_string(),
+            ..Default::default()
+        });
+        let output = RoutesComposerGenerator::new()
+            .generate(&ResolvedSchema { schema })
+            .unwrap();
+        output.files[&PathBuf::from("src/routes/mod.rs")].clone()
+    }
+
+    /// A module named with a hyphen still gets function names that are identifiers, and the
+    /// combined routes do not convert a router into its own type.
+    #[test]
+    fn a_hyphenated_module_name_yields_valid_function_names() {
+        let out = rendered("reelay-service");
+        assert!(
+            out.contains(
+                "pub fn create_readonly_reelay_service_routes(module: &crate::ReelayServiceModule)"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("reelay-service_routes"), "{out}");
+        assert!(
+            out.contains("`create_readonly_reelay_service_routes(m).merge(my_validated_writes)`"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "let crud_routes_stateful: Router<AppState> = crud_routes.with_state(());"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains(".into();"), "{out}");
+    }
+
+    /// A module name that is already an identifier keeps its function name.
+    #[test]
+    fn an_identifier_module_name_keeps_its_function_name() {
+        let out = rendered("billing_core");
+        assert!(
+            out.contains("pub fn create_readonly_billing_core_routes("),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn identifiers_in_the_docs_are_backticked() {
+        let out = rendered("billing");
+        assert!(out.contains("//! `Billing` module routes"), "{out}");
+        assert!(
+            out.contains("/// These routes require `AppState` and support custom handlers"),
+            "{out}"
+        );
+        assert!(
+            out.contains("/// Create stateless routes for the `Billing` module."),
+            "{out}"
+        );
     }
 }

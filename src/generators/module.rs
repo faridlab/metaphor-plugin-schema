@@ -51,7 +51,7 @@ impl ModuleGenerator {
             .collect();
 
         // Header
-        writeln!(output, "//! {} Module", pascal_name).unwrap();
+        writeln!(output, "//! `{}` Module", pascal_name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -81,7 +81,11 @@ impl ModuleGenerator {
         // every import. Suppress import-level noise crate-wide rather than teaching each
         // generator to prune. Real unused imports in hand-written CUSTOM / *_custom.rs are
         // still surfaced by clippy in review.
-        writeln!(output, "#![allow(unused_imports)]").unwrap();
+        writeln!(
+            output,
+            "#![allow(unused_imports, reason = \"every generated file starts from the same import block, and not every file uses every import\")]"
+        )
+        .unwrap();
         writeln!(output).unwrap();
 
         // Module declarations
@@ -112,9 +116,9 @@ impl ModuleGenerator {
             writeln!(output, "mod lib_ext;").unwrap();
             writeln!(output, "pub use lib_ext::*;").unwrap();
             writeln!(output, "/// This crate's module and builder under fixed names, for the extension's `impl` blocks.").unwrap();
-            writeln!(output, "#[allow(dead_code)]").unwrap();
+            output.push_str("#[allow(dead_code, reason = \"only the module's extension names this alias\")]\n");
             writeln!(output, "pub(crate) type ThisModule = {}Module;", pascal_name).unwrap();
-            writeln!(output, "#[allow(dead_code)]").unwrap();
+            output.push_str("#[allow(dead_code, reason = \"only the module's extension names this alias\")]\n");
             writeln!(output, "pub(crate) type ThisModuleBuilder = {}ModuleBuilder;", pascal_name).unwrap();
             writeln!(output).unwrap();
         }
@@ -216,7 +220,7 @@ impl ModuleGenerator {
         writeln!(output).unwrap();
 
         // Module struct
-        writeln!(output, "/// {} module configuration", pascal_name).unwrap();
+        writeln!(output, "/// `{}` module configuration", pascal_name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -247,6 +251,11 @@ impl ModuleGenerator {
         )
         .unwrap();
         writeln!(output, "/// ```").unwrap();
+        writeln!(
+            output,
+            "#[allow(clippy::struct_field_names, reason = \"each field is named after the service it holds\")]"
+        )
+        .unwrap();
         writeln!(output, "pub struct {}Module {{", pascal_name).unwrap();
 
         // Service fields. pub(crate): GenericCrudService carries full create/update/delete, so
@@ -264,7 +273,7 @@ impl ModuleGenerator {
             };
             if !handler_emitted(model) {
                 // No generated route reads it; hand-written code in this crate may.
-                writeln!(output, "    #[allow(dead_code)]").unwrap();
+                output.push_str("    #[allow(dead_code, reason = \"no generated route reads this service\")]\n");
             }
             writeln!(
                 output,
@@ -310,7 +319,7 @@ impl ModuleGenerator {
             writeln!(output).unwrap();
             // What the extension's build hook receives: the pool and every generated service.
             writeln!(output, "/// What the extension's `build` hook receives from the generated build (ADR-0031).").unwrap();
-            writeln!(output, "#[allow(dead_code)]").unwrap();
+            output.push_str("#[allow(dead_code, reason = \"the extension reads only the parts it needs\")]\n");
             writeln!(output, "pub(crate) struct ModuleParts<'a> {{").unwrap();
             writeln!(output, "    pub(crate) db_pool: &'a PgPool,").unwrap();
             for model in &schema.schema.models {
@@ -333,6 +342,7 @@ impl ModuleGenerator {
         // Module implementation
         writeln!(output, "impl {}Module {{", pascal_name).unwrap();
         writeln!(output, "    /// Create a new module builder").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn builder() -> {}ModuleBuilder {{",
@@ -457,7 +467,7 @@ impl ModuleGenerator {
             "    /// Read-only routes for every entity (GET endpoints only) — the safe base."
         )
         .unwrap();
-        writeln!(output, "    ///").unwrap();
+        output.push_str("    ///\n");
         writeln!(
             output,
             "    /// Generic mutation can't reach here, so this surface cannot bypass a"
@@ -508,7 +518,7 @@ impl ModuleGenerator {
                 .collect()
         };
         if !public_models.is_empty() {
-            writeln!(output, "    /// The routes of the entities the schema declares `public:` ({}), for a host to mount", public_models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")).unwrap();
+            writeln!(output, "    /// The routes of the entities the schema declares `public:` ({}), for a host to mount", public_models.iter().map(|m| format!("`{}`", m.name)).collect::<Vec<_>>().join(", ")).unwrap();
             writeln!(output, "    /// outside its authentication layer so reference data is served without a login. Only the").unwrap();
             writeln!(output, "    /// declared public actions answer an unauthenticated caller (the reads, unless `public:` lists more);").unwrap();
             writeln!(output, "    /// every other route of these entities still refuses it with `401`. The tenant scope is the").unwrap();
@@ -560,7 +570,7 @@ impl ModuleGenerator {
         writeln!(output).unwrap();
 
         // Builder struct
-        writeln!(output, "/// Builder for {}Module", pascal_name).unwrap();
+        writeln!(output, "/// Builder for `{}Module`", pascal_name).unwrap();
         writeln!(output, "pub struct {}ModuleBuilder {{", pascal_name).unwrap();
         writeln!(output, "    db_pool: Option<PgPool>,").unwrap();
         // Builder state a module adds (an optional port, a seam) lives here, and
@@ -593,11 +603,12 @@ impl ModuleGenerator {
         // Builder implementation
         writeln!(output, "impl {}ModuleBuilder {{", pascal_name).unwrap();
         writeln!(output, "    /// Create a new builder").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn new() -> Self {{").unwrap();
         writeln!(output, "        Self {{").unwrap();
         writeln!(output, "            db_pool: None,").unwrap();
         if lib_ext {
-            writeln!(output, "            ext: Default::default(),").unwrap();
+            output.push_str("            ext: ModuleBuilderExt::default(),\n");
         }
         writeln!(output, "            // <<< CUSTOM BUILDER DEFAULTS").unwrap();
         writeln!(output, "            // END CUSTOM").unwrap();
@@ -606,6 +617,7 @@ impl ModuleGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "    /// Set the database connection pool").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn with_database(mut self, pool: PgPool) -> Self {{"
@@ -627,6 +639,19 @@ impl ModuleGenerator {
         writeln!(
             output,
             "    /// Build the module with configured dependencies"
+        )
+        .unwrap();
+        output.push_str("    ///\n");
+        output.push_str("    /// # Errors\n");
+        output.push_str("    ///\n");
+        if lib_ext {
+            output.push_str("    /// Returns an error when no database pool was set, or when the module's extension fails to build.\n");
+        } else {
+            output.push_str("    /// Returns an error when no database pool was set.\n");
+        }
+        writeln!(
+            output,
+            "    #[allow(clippy::too_many_lines, reason = \"one repository and one service are built for every model\")]"
         )
         .unwrap();
         writeln!(
@@ -952,7 +977,7 @@ impl ModuleGenerator {
         writeln!(output).unwrap();
 
         // GrpcServer struct
-        writeln!(output, "/// gRPC server for {} module", pascal_name).unwrap();
+        writeln!(output, "/// gRPC server for `{}` module", pascal_name).unwrap();
         writeln!(output, "pub struct {}GrpcServer {{", pascal_name).unwrap();
         for model in &schema.schema.models {
             writeln!(
@@ -1018,7 +1043,7 @@ impl ModuleGenerator {
         // Header
         writeln!(
             output,
-            "//! GraphQL schema composition for {} module",
+            "//! GraphQL schema composition for `{}` module",
             pascal_name
         )
         .unwrap();
@@ -1072,7 +1097,7 @@ impl ModuleGenerator {
         // because when a model named `{Pascal}` exists in the schema, its
         // per-entity `{Pascal}Query` clashes with the merged root and creates
         // an E0072 "recursive type has infinite size" error.
-        writeln!(output, "/// Merged Query root for {} module", pascal_name).unwrap();
+        writeln!(output, "/// Merged Query root for `{}` module", pascal_name).unwrap();
         writeln!(output, "#[derive(MergedObject, Default)]").unwrap();
         write!(output, "pub struct {}SchemaQuery(", pascal_name).unwrap();
         for (i, model) in schema.schema.models.iter().enumerate() {
@@ -1091,7 +1116,7 @@ impl ModuleGenerator {
         // Merged Mutation root — same naming reasoning as the Query root above.
         writeln!(
             output,
-            "/// Merged Mutation root for {} module",
+            "/// Merged Mutation root for `{}` module",
             pascal_name
         )
         .unwrap();
@@ -1113,7 +1138,7 @@ impl ModuleGenerator {
         // inject_services function
         writeln!(
             output,
-            "/// Inject all {} services into a schema builder",
+            "/// Inject all `{}` services into a schema builder",
             pascal_name
         )
         .unwrap();
@@ -1137,7 +1162,7 @@ impl ModuleGenerator {
         // build_schema function
         writeln!(
             output,
-            "/// Build the GraphQL schema for {} module (standalone)",
+            "/// Build the GraphQL schema for `{}` module (standalone)",
             pascal_name
         )
         .unwrap();
@@ -1506,6 +1531,33 @@ mod tests {
     }
 
     #[test]
+    fn the_emitted_lib_is_pedantic_clean_text() {
+        let output = ModuleGenerator::new().generate(&create_test_schema()).unwrap();
+        let lib = &output.files[&PathBuf::from("src/lib.rs")];
+        // Every allow says why.
+        for line in lib.lines().filter(|l| l.contains("allow(")) {
+            assert!(line.contains("reason = "), "an allow without a reason: {line}");
+        }
+        assert!(lib.contains("#![allow(unused_imports, reason = "), "{lib}");
+        // The service fields share a suffix on purpose.
+        let at = lib.find("pub struct OrdersModule {").expect("module struct");
+        assert!(lib[..at].trim_end().ends_with("reason = \"each field is named after the service it holds\")]"), "{lib}");
+        // Constructors and the by-value setter are `#[must_use]`; `build` documents its error.
+        for method in ["pub fn builder()", "pub fn new()", "pub fn with_database("] {
+            let at = lib.find(method).unwrap_or_else(|| panic!("{method} missing:\n{lib}"));
+            assert!(lib[..at].trim_end().ends_with("#[must_use]"), "{method} lacks #[must_use]:\n{lib}");
+        }
+        let build = lib.find("pub fn build(self)").expect("build");
+        let head = &lib[..build];
+        assert!(head.contains("    /// # Errors\n    ///\n    /// Returns an error when no database pool was set.\n"), "{lib}");
+        assert!(head.trim_end().ends_with("reason = \"one repository and one service are built for every model\")]"), "{lib}");
+        // Names in doc comments are code.
+        assert!(lib.contains("//! `Orders` Module"), "{lib}");
+        assert!(lib.contains("/// `Orders` module configuration"), "{lib}");
+        assert!(lib.contains("/// Builder for `OrdersModule`"), "{lib}");
+    }
+
+    #[test]
     fn only_machines_declaring_generated_verbs_mount_their_transition_routes() {
         let lib = |verbs: &str| {
             let mut resolved = create_test_schema();
@@ -1566,8 +1618,8 @@ mod tests {
             let at = lib.find(field).unwrap_or_else(|| panic!("{field} missing:\n{lib}"));
             lib[..at].lines().last().unwrap_or("").to_string() + lib[..at].lines().rev().nth(1).unwrap_or("")
         };
-        assert!(before("pub(crate) read_ledger_service").contains("#[allow(dead_code)]"), "{lib}");
-        assert!(!before("pub(crate) user_service").contains("#[allow(dead_code)]"), "a routed service is read by all_crud_routes");
+        assert!(before("pub(crate) read_ledger_service").contains("#[allow(dead_code, reason ="), "{lib}");
+        assert!(!before("pub(crate) user_service").contains("#[allow(dead_code"), "a routed service is read by all_crud_routes");
     }
 
     #[test]
@@ -1607,7 +1659,7 @@ mod tests {
             "impl std::ops::DerefMut for OrdersModuleBuilder {",
             "pub(crate) type ThisModule = OrdersModule;",
             "pub(crate) type ThisModuleBuilder = OrdersModuleBuilder;",
-            "ext: Default::default(),",
+            "ext: ModuleBuilderExt::default(),",
             "let ext = self.ext.build(&ModuleParts {",
             "user_service: &user_service,",
             "user_repository: &user_repository,",
