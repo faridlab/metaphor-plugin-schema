@@ -66,7 +66,7 @@ impl AuthGenerator {
         let name = &model.name;
         let snake_name = to_snake_case(name);
 
-        writeln!(output, "//! Auth configuration for {} handlers", name).unwrap();
+        writeln!(output, "//! Auth configuration for `{}` handlers", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -97,7 +97,7 @@ impl AuthGenerator {
         // Permission constants module (entity-specific — correct to keep here).
         writeln!(
             output,
-            "/// Permission string constants for {} operations.",
+            "/// Permission string constants for `{}` operations.",
             name
         )
         .unwrap();
@@ -168,7 +168,7 @@ impl AuthGenerator {
         // Policy struct — permission constants are entity-specific, guard logic is generic.
         writeln!(
             output,
-            "/// Resource policy for {} — maps CRUD actions to permission strings.",
+            "/// Resource policy for `{}` — maps CRUD actions to permission strings.",
             name
         )
         .unwrap();
@@ -229,7 +229,7 @@ impl AuthGenerator {
         writeln!(output).unwrap();
 
         // PermissionGuard type alias.
-        writeln!(output, "/// Permission guard for {} handlers.", name).unwrap();
+        writeln!(output, "/// Permission guard for `{}` handlers.", name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -247,7 +247,7 @@ impl AuthGenerator {
         if emit_service_guard {
             writeln!(
                 output,
-                "/// Service-integrated permission guard for {} (for use in generated handlers).",
+                "/// Service-integrated permission guard for `{}` (for use in generated handlers).",
                 name
             )
             .unwrap();

@@ -50,7 +50,7 @@ impl RepositoryTraitGenerator {
         let snake_name = to_snake_case(name);
 
         // Header
-        writeln!(output, "//! Repository trait for {} aggregate", name).unwrap();
+        writeln!(output, "//! Repository trait for `{}` aggregate", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -60,7 +60,7 @@ impl RepositoryTraitGenerator {
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
-            "//! This trait defines the repository contract for the {} aggregate.",
+            "//! This trait defines the repository contract for the `{}` aggregate.",
             name
         )
         .unwrap();
@@ -126,6 +126,8 @@ impl RepositoryTraitGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "impl {}PaginationParams {{", name).unwrap();
+        output.push_str("    /// Parameters for the given page and page size.\n");
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn new(page: u32, per_page: u32) -> Self {{"
@@ -134,16 +136,20 @@ impl RepositoryTraitGenerator {
         writeln!(output, "        Self {{ page, per_page }}").unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
+        output.push_str("    /// Rows to skip before the requested page.\n");
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn offset(&self) -> u64 {{").unwrap();
         writeln!(
             output,
-            "        ((self.page.saturating_sub(1)) * self.per_page) as u64"
+            "        u64::from(self.page.saturating_sub(1)) * u64::from(self.per_page)"
         )
         .unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
+        output.push_str("    /// Rows on one page.\n");
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn limit(&self) -> u64 {{").unwrap();
-        writeln!(output, "        self.per_page as u64").unwrap();
+        output.push_str("        u64::from(self.per_page)\n");
         writeln!(output, "    }}").unwrap();
         writeln!(output, "}}").unwrap();
         writeln!(output).unwrap();
@@ -184,6 +190,7 @@ impl RepositoryTraitGenerator {
 
         writeln!(output, "impl {} {{", filter).unwrap();
         writeln!(output, "    /// Check if any filter is set").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn has_filters(&self) -> bool {{").unwrap();
 
         // Generate conditions for each filterable field
@@ -212,11 +219,11 @@ impl RepositoryTraitGenerator {
         writeln!(output).unwrap();
 
         // Repository trait
-        writeln!(output, "/// Repository trait for {} aggregate", name).unwrap();
+        writeln!(output, "/// Repository trait for `{}` aggregate", name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
-            "/// This trait defines the persistence contract for {} entities.",
+            "/// This trait defines the persistence contract for `{}` entities.",
             name
         )
         .unwrap();
@@ -243,7 +250,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Save a new {} entity", snake_name).unwrap();
+        writeln!(output, "    /// Save a new `{}` entity", snake_name).unwrap();
         writeln!(
             output,
             "    async fn save(&self, entity: &{}) -> Result<{}>;",
@@ -252,7 +259,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Find {} by ID", snake_name).unwrap();
+        writeln!(output, "    /// Find `{}` by ID", snake_name).unwrap();
         writeln!(
             output,
             "    async fn find_by_id(&self, id: &str) -> Result<Option<{}>>;",
@@ -261,7 +268,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Find all {} entities", snake_name).unwrap();
+        writeln!(output, "    /// Find all `{}` entities", snake_name).unwrap();
         writeln!(
             output,
             "    async fn find_all(&self) -> Result<Vec<{}>>;",
@@ -270,7 +277,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Update {} by ID", snake_name).unwrap();
+        writeln!(output, "    /// Update `{}` by ID", snake_name).unwrap();
         writeln!(
             output,
             "    async fn update(&self, id: &str, entity: &{}) -> Result<Option<{}>>;",
@@ -279,7 +286,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Delete {} by ID", snake_name).unwrap();
+        writeln!(output, "    /// Delete `{}` by ID", snake_name).unwrap();
         writeln!(
             output,
             "    async fn delete(&self, id: &str) -> Result<bool>;"
@@ -301,7 +308,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// List {} with pagination", snake_name).unwrap();
+        writeln!(output, "    /// List `{}` with pagination", snake_name).unwrap();
         writeln!(
             output,
             "    async fn list(&self, params: {}PaginationParams) -> Result<{}PaginatedResult>;",
@@ -312,20 +319,20 @@ impl RepositoryTraitGenerator {
 
         writeln!(
             output,
-            "    /// List {} with pagination and filters",
+            "    /// List `{}` with pagination and filters",
             snake_name
         )
         .unwrap();
         writeln!(output, "    async fn list_with_filters(&self, params: {}PaginationParams, filters: {}) -> Result<{}PaginatedResult>;", name, filter, name).unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Count all {} entities", snake_name).unwrap();
+        writeln!(output, "    /// Count all `{}` entities", snake_name).unwrap();
         writeln!(output, "    async fn count(&self) -> Result<u64>;").unwrap();
         writeln!(output).unwrap();
 
         writeln!(
             output,
-            "    /// Count {} entities matching filters",
+            "    /// Count `{}` entities matching filters",
             snake_name
         )
         .unwrap();
@@ -337,7 +344,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Check if {} exists by ID", snake_name).unwrap();
+        writeln!(output, "    /// Check if `{}` exists by ID", snake_name).unwrap();
         writeln!(
             output,
             "    async fn exists(&self, id: &str) -> Result<bool>;"
@@ -360,7 +367,7 @@ impl RepositoryTraitGenerator {
             .unwrap();
             writeln!(output).unwrap();
 
-            writeln!(output, "    /// Soft delete {} by ID", snake_name).unwrap();
+            writeln!(output, "    /// Soft delete `{}` by ID", snake_name).unwrap();
             writeln!(
                 output,
                 "    async fn soft_delete(&self, id: &str) -> Result<bool>;"
@@ -368,7 +375,7 @@ impl RepositoryTraitGenerator {
             .unwrap();
             writeln!(output).unwrap();
 
-            writeln!(output, "    /// Restore soft-deleted {} by ID", snake_name).unwrap();
+            writeln!(output, "    /// Restore soft-deleted `{}` by ID", snake_name).unwrap();
             writeln!(
                 output,
                 "    async fn restore(&self, id: &str) -> Result<Option<{}>>;",
@@ -377,7 +384,7 @@ impl RepositoryTraitGenerator {
             .unwrap();
             writeln!(output).unwrap();
 
-            writeln!(output, "    /// List soft-deleted {} entities", snake_name).unwrap();
+            writeln!(output, "    /// List soft-deleted `{}` entities", snake_name).unwrap();
             writeln!(output, "    async fn list_deleted(&self, params: {}PaginationParams) -> Result<{}PaginatedResult>;", name, name).unwrap();
             writeln!(output).unwrap();
 
@@ -413,7 +420,7 @@ impl RepositoryTraitGenerator {
 
             for field in unique_fields.iter() {
                 let param_type = self.type_to_param_type(&field.type_ref);
-                writeln!(output, "    /// Find {} by {}", snake_name, field.name).unwrap();
+                writeln!(output, "    /// Find `{}` by `{}`", snake_name, field.name).unwrap();
                 writeln!(
                     output,
                     "    async fn find_by_{}(&self, {}: {}) -> Result<Option<{}>>;",
@@ -440,7 +447,7 @@ impl RepositoryTraitGenerator {
                 let param_type = self.type_to_param_type(&field.type_ref);
                 writeln!(
                     output,
-                    "    /// Check if {} exists by {}",
+                    "    /// Check if `{}` exists by `{}`",
                     snake_name, field.name
                 )
                 .unwrap();
@@ -468,7 +475,7 @@ impl RepositoryTraitGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "    /// Bulk save {} entities", snake_name).unwrap();
+        writeln!(output, "    /// Bulk save `{}` entities", snake_name).unwrap();
         writeln!(
             output,
             "    async fn bulk_save(&self, entities: &[{}]) -> Result<Vec<{}>>;",
@@ -753,6 +760,25 @@ mod tests {
         assert!(all.contains("filters: MailingRepositoryFilter"), "the trait methods use the renamed filter");
         assert!(!all.contains("pub struct MailingFilter {"), "the entity keeps the name");
         assert!(all.contains("pub struct MailingFilterFilter {"), "a model without a clash keeps <Model>Filter");
+    }
+
+    #[test]
+    fn the_emitted_trait_file_is_pedantic_clean_text() {
+        let output = RepositoryTraitGenerator::new().generate(&create_test_schema()).unwrap();
+        let file = &output.files[&PathBuf::from("src/domain/repositories/user_repository.rs")];
+        // Widening goes through `u64::from`, never a lossy-looking `as` cast.
+        assert!(file.contains("u64::from(self.page.saturating_sub(1)) * u64::from(self.per_page)"), "{file}");
+        assert!(file.contains("        u64::from(self.per_page)"), "{file}");
+        assert!(!file.contains(" as u64"), "{file}");
+        // Every public constructor, accessor and predicate is `#[must_use]`.
+        for method in ["pub fn new(page", "pub fn offset(", "pub fn limit(", "pub fn has_filters("] {
+            let at = file.find(method).unwrap_or_else(|| panic!("{method} missing:\n{file}"));
+            assert!(file[..at].trim_end().ends_with("#[must_use]"), "{method} lacks #[must_use]:\n{file}");
+        }
+        // Model and field names in doc comments are code, so they carry backticks.
+        assert!(file.contains("/// Save a new `user` entity"), "{file}");
+        assert!(file.contains("/// Repository trait for `User` aggregate"), "{file}");
+        assert!(file.contains("/// Find `user` by `email`"), "{file}");
     }
 
     #[test]

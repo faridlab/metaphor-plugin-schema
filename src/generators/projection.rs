@@ -101,7 +101,7 @@ impl ProjectionGenerator {
         let pk_type = self.get_pk_type(model);
         let inner_pk_type = pk_type.trim_start_matches("Option<").trim_end_matches('>');
 
-        writeln!(output, "//! {} Projection (Read Model)", name).unwrap();
+        writeln!(output, "//! `{}` Projection (Read Model)", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -167,7 +167,7 @@ impl ProjectionGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// {} read model optimized for queries", name).unwrap();
+        writeln!(output, "/// `{}` read model optimized for queries", name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -290,7 +290,7 @@ impl ProjectionGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// Summary view of {} for list displays", name).unwrap();
+        writeln!(output, "/// Summary view of `{}` for list displays", name).unwrap();
         writeln!(
             output,
             "#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]"
@@ -353,7 +353,7 @@ impl ProjectionGenerator {
         let mut output = String::new();
         let name = &model.name;
 
-        writeln!(output, "//! {} Projector (Event Handler)", name).unwrap();
+        writeln!(output, "//! `{}` Projector (Event Handler)", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -413,7 +413,7 @@ impl ProjectionGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// Trait for handling {} domain events", name).unwrap();
+        writeln!(output, "/// Trait for handling `{}` domain events", name).unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -465,7 +465,7 @@ impl ProjectionGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// Repository for {} projections", name).unwrap();
+        writeln!(output, "/// Repository for `{}` projections", name).unwrap();
         writeln!(output, "#[async_trait]").unwrap();
         writeln!(
             output,
@@ -510,7 +510,7 @@ impl ProjectionGenerator {
 
         writeln!(
             output,
-            "/// Projector that updates {} projection from events",
+            "/// Projector that updates `{}` projection from events",
             name
         )
         .unwrap();

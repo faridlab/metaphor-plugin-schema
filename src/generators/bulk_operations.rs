@@ -48,7 +48,7 @@ impl BulkOperationsGenerator {
         let name = &model.name;
         let snake_name = to_snake_case(name);
 
-        writeln!(output, "//! Bulk operations for {} entities", name).unwrap();
+        writeln!(output, "//! Bulk operations for `{}` entities", name).unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -70,7 +70,12 @@ impl BulkOperationsGenerator {
         writeln!(output, "use crate::application::service::{}Service;", name).unwrap();
         writeln!(output, "use crate::domain::entity::{};", name).unwrap();
         writeln!(output).unwrap();
-        writeln!(output, "/// Bulk operation handler for {} entities.", name).unwrap();
+        writeln!(
+            output,
+            "/// Bulk operation handler for `{}` entities.",
+            name
+        )
+        .unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,

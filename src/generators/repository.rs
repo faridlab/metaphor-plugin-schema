@@ -19,6 +19,14 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::PathBuf;
 
+/// Writes the `# Errors` section `clippy::missing_errors_doc` asks for above a public method
+/// that returns a `Result`, indented as a method of an `impl` block.
+fn emit_errors_doc(output: &mut String, cause: &str) {
+    output.push_str("    ///\n    /// # Errors\n    ///\n    /// Returns an error when ");
+    output.push_str(cause);
+    output.push_str(".\n");
+}
+
 /// Generates repository implementations from schema
 pub struct RepositoryGenerator {
     /// Group generated files by model/domain
@@ -114,7 +122,7 @@ impl RepositoryGenerator {
         };
 
         // ── Header ────────────────────────────────────────────────────────────
-        writeln!(output, "//! Repository for {name} entities").unwrap();
+        writeln!(output, "//! Repository for `{name}` entities").unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -194,7 +202,7 @@ impl RepositoryGenerator {
         // Schema-qualified when the model declares a `schema:` — the ORM
         // interpolates this raw into `FROM {}`, so `schema.table` resolves
         // directly without relying on search_path.
-        writeln!(output, "/// Table name for {name} entities").unwrap();
+        writeln!(output, "/// Table name for `{name}` entities").unwrap();
         writeln!(
             output,
             "pub const TABLE_NAME: &str = \"{}\";",
@@ -204,7 +212,7 @@ impl RepositoryGenerator {
         writeln!(output).unwrap();
 
         // ── Newtype struct ────────────────────────────────────────────────────
-        writeln!(output, "/// Repository for {name} entities.").unwrap();
+        writeln!(output, "/// Repository for `{name}` entities.").unwrap();
         writeln!(output, "///").unwrap();
         writeln!(
             output,
@@ -235,6 +243,7 @@ impl RepositoryGenerator {
         // ── Constructor ───────────────────────────────────────────────────────
         writeln!(output, "impl {name}Repository {{").unwrap();
         writeln!(output, "    /// Create a new repository instance.").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn new(pool: PgPool) -> Self {{").unwrap();
         writeln!(
             output,
@@ -265,7 +274,8 @@ impl RepositoryGenerator {
                 } else {
                     ""
                 };
-                writeln!(output, "    /// Find {snake_name} by {fname}{sd_note}").unwrap();
+                writeln!(output, "    /// Find `{snake_name}` by `{fname}`{sd_note}").unwrap();
+                emit_errors_doc(&mut output, "the query fails");
 
                 let is_uuid_type = matches!(
                     &field.type_ref,
@@ -332,9 +342,10 @@ impl RepositoryGenerator {
                 };
                 writeln!(
                     output,
-                    "    /// Check if {snake_name} exists by {fname}{sd_note}"
+                    "    /// Check if `{snake_name}` exists by `{fname}`{sd_note}"
                 )
                 .unwrap();
+                emit_errors_doc(&mut output, "the query fails");
 
                 let is_uuid_type = matches!(
                     &field.type_ref,
@@ -914,6 +925,38 @@ mod tests {
         let mut schema = ModuleSchema::new("test");
         schema.models.push(create_test_model());
         ResolvedSchema { schema }
+    }
+
+    #[test]
+    fn the_emitted_repository_file_is_pedantic_clean_text() {
+        let output = RepositoryGenerator::new()
+            .generate(&create_test_schema())
+            .unwrap();
+        let file =
+            &output.files[&PathBuf::from("src/infrastructure/persistence/user_repository.rs")];
+        assert!(
+            file.contains("//! Repository for `User` entities"),
+            "{file}"
+        );
+        assert!(
+            file.contains("/// Table name for `User` entities"),
+            "{file}"
+        );
+        let new = file.find("pub fn new(pool: PgPool)").expect("constructor");
+        assert!(file[..new].trim_end().ends_with("#[must_use]"), "{file}");
+        // A finder that returns a `Result` documents its error.
+        let finder = file.find("pub async fn find_by_email").expect("finder");
+        let doc = &file[..finder];
+        assert!(
+            doc.trim_end()
+                .ends_with("/// Returns an error when the query fails."),
+            "{file}"
+        );
+        assert!(doc.contains("/// Find `user` by `email`"), "{file}");
+        assert!(
+            file.contains("/// Check if `user` exists by `email`"),
+            "{file}"
+        );
     }
 
     #[test]

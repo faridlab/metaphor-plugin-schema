@@ -221,7 +221,12 @@ impl ConfigGenerator {
         let pascal_name = to_pascal_case(module_name);
 
         // Header
-        writeln!(output, "//! Configuration types for {} module", pascal_name).unwrap();
+        writeln!(
+            output,
+            "//! Configuration types for `{}` module",
+            pascal_name
+        )
+        .unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -237,7 +242,12 @@ impl ConfigGenerator {
         // Main config struct. Name is `{Pascal}ModuleConfig` (not `{Pascal}Config`)
         // to avoid colliding with domain-level config types many projects already
         // ship under `{Pascal}Config`. See also `src/config/generated.rs` path.
-        writeln!(output, "/// Main configuration for {} module", pascal_name).unwrap();
+        writeln!(
+            output,
+            "/// Main configuration for `{}` module",
+            pascal_name
+        )
+        .unwrap();
         writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
         writeln!(output, "pub struct {}ModuleConfig {{", pascal_name).unwrap();
         writeln!(output, "    pub server: ServerConfig,").unwrap();

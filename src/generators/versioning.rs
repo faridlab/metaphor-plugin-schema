@@ -137,7 +137,12 @@ impl VersioningGenerator {
         let mut output = String::new();
         let module_name = &schema.schema.name;
 
-        writeln!(output, "//! API Version Configuration for {}", module_name).unwrap();
+        writeln!(
+            output,
+            "//! API Version Configuration for `{}`",
+            module_name
+        )
+        .unwrap();
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -176,13 +181,13 @@ impl VersioningGenerator {
         for version in &self.versions {
             let version_name = format!("V{}", version.major);
             if version.deprecated {
-                writeln!(output, "    /// Version {} (DEPRECATED)", version.major).unwrap();
+                writeln!(output, "    /// Version `{}` (DEPRECATED)", version.major).unwrap();
                 if let Some(msg) = &version.deprecation_message {
                     writeln!(output, "    /// {}", msg).unwrap();
                 }
                 writeln!(output, "    #[deprecated]").unwrap();
             } else {
-                writeln!(output, "    /// Version {}", version.major).unwrap();
+                writeln!(output, "    /// Version `{}`", version.major).unwrap();
             }
             writeln!(output, "    {},", version_name).unwrap();
         }
