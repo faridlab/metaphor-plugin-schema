@@ -1360,7 +1360,7 @@ impl ModuleGenerator {
 /// list. Used by ModuleGenerator to gate cross-cutting emissions (presentation/mod.rs
 /// module declarations, grpc/graphql composition stubs) so that disabling a
 /// per-target generator also suppresses references to its output.
-fn is_generator_disabled(schema: &ResolvedSchema, name: &str) -> bool {
+pub(super) fn is_generator_disabled(schema: &ResolvedSchema, name: &str) -> bool {
     // A target that is off by default is disabled until the module opts in.
     if let Some(t) = super::GenerationTarget::from_str(name) {
         if super::is_off_by_default(&schema.schema.generators_config, t) {

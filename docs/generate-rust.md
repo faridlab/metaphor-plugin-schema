@@ -371,6 +371,9 @@ Generates a per-module configuration struct.
   `Config` to avoid collisions when consumers re-export multiple
   modules into one `use crate::config::Config` namespace).
 - Includes loader helpers that read env vars + `application.yml`.
+- The `config/application*.yml` templates quote string `${VAR}` placeholders, so an unset
+  variable expands to `""` rather than null. `server.grpc_port` is emitted only for a module
+  that opts into `grpc`; no `tracing:` or `metrics:` section is emitted (nothing reads them).
 
 ### `module` -- Module Wiring (`lib.rs` / `mod.rs`)
 
@@ -478,7 +481,7 @@ content cap. Use them for impl-block extensions that can include nested
 
 | File pattern                              | Strategy                                                |
 |-------------------------------------------|---------------------------------------------------------|
-| `config/application*.yml`                 | YAML merge — user values (e.g. `database.url`) always win |
+| `config/application*.yml`                 | Text merge — the file is kept byte for byte (comments, quoting); only keys it lacks are added, as the generator's lines. User values (e.g. `database.url`) always win. A file that is not valid YAML or whose layout is too complex (flow mappings, aliases) is left unchanged with a warning naming the keys |
 | `seed_order.yml`                          | Append new seeds to existing list                       |
 | SQL seed files                            | Preserve custom data after the marker                   |
 | Any `.rs` file with `// <<< CUSTOM`       | Block-aware Rust merge (anchor + placement heuristic)   |

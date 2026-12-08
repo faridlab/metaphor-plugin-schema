@@ -323,7 +323,17 @@ fn route_merge(
     if path_str.contains("config/application")
         && full_path.extension().and_then(|s| s.to_str()) == Some("yml")
     {
-        return merge_yaml_config(content, full_path);
+        let merge = merge_yaml_config(content, full_path)?;
+        if !merge.unplaced.is_empty() {
+            pb.println(format!(
+                "  {} {} left unchanged: {}. Add these keys by hand if you need them: {}",
+                "⚠".yellow(),
+                full_path.display(),
+                merge.reason,
+                merge.unplaced.join(", ")
+            ));
+        }
+        return Ok(merge.content);
     }
 
     if path_str.contains("migrations/seeds/seed_order.yml") {
