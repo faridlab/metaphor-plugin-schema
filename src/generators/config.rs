@@ -50,7 +50,9 @@ impl ConfigGenerator {
         writeln!(output, "server:").unwrap();
         writeln!(output, "  host: 0.0.0.0").unwrap();
         writeln!(output, "  port: 3000").unwrap();
-        writeln!(output, "  grpc_port: 50051").unwrap();
+        if grpc_enabled(schema) {
+            writeln!(output, "  grpc_port: 50051").unwrap();
+        }
         writeln!(output).unwrap();
 
         // Database configuration
@@ -116,21 +118,9 @@ impl ConfigGenerator {
         writeln!(output, "  level: info").unwrap();
         writeln!(output, "  format: json").unwrap();
         writeln!(output, "  file: logs/{}.log", module_name).unwrap();
-        writeln!(output).unwrap();
 
-        // Tracing configuration
-        writeln!(output, "tracing:").unwrap();
-        writeln!(output, "  enabled: true").unwrap();
-        writeln!(output, "  exporter: otlp").unwrap();
-        writeln!(output, "  endpoint: http://localhost:4317").unwrap();
-        writeln!(output).unwrap();
-
-        // Metrics configuration
-        writeln!(output, "metrics:").unwrap();
-        writeln!(output, "  enabled: true").unwrap();
-        writeln!(output, "  endpoint: /metrics").unwrap();
-        writeln!(output, "  port: 9090").unwrap();
-
+        // No `tracing:` or `metrics:` section: no generated or framework code reads
+        // them, and a key nobody reads only adds variables to declare.
         Ok(output)
     }
 
@@ -166,14 +156,6 @@ impl ConfigGenerator {
         writeln!(output, "logging:").unwrap();
         writeln!(output, "  level: debug").unwrap();
         writeln!(output, "  format: pretty").unwrap();
-        writeln!(output).unwrap();
-
-        writeln!(output, "tracing:").unwrap();
-        writeln!(output, "  enabled: false  # Disable in development").unwrap();
-        writeln!(output).unwrap();
-
-        writeln!(output, "metrics:").unwrap();
-        writeln!(output, "  enabled: false  # Disable in development").unwrap();
 
         Ok(output)
     }
@@ -199,10 +181,14 @@ impl ConfigGenerator {
         writeln!(output, "# Environment variables:").unwrap();
         writeln!(output, "#   DATABASE_URL - PostgreSQL connection string").unwrap();
         writeln!(output, "#   SERVER_PORT - Server port (default 3000)").unwrap();
-        writeln!(output, "#   GRPC_PORT - gRPC port (default 50051)").unwrap();
+        if grpc_enabled(schema) {
+            writeln!(output, "#   GRPC_PORT - gRPC port (default 50051)").unwrap();
+        }
+        writeln!(output, "#   LOG_LEVEL - log level (default info)").unwrap();
+        writeln!(output, "#").unwrap();
         writeln!(
             output,
-            "#   OTEL_EXPORTER_OTLP_ENDPOINT - OpenTelemetry endpoint"
+            "# String placeholders are quoted so an unset variable expands to \"\", not null."
         )
         .unwrap();
         writeln!(output).unwrap();
@@ -210,27 +196,20 @@ impl ConfigGenerator {
         writeln!(output, "server:").unwrap();
         writeln!(output, "  host: 0.0.0.0").unwrap();
         writeln!(output, "  port: ${{SERVER_PORT:3000}}").unwrap();
-        writeln!(output, "  grpc_port: ${{GRPC_PORT:50051}}").unwrap();
+        if grpc_enabled(schema) {
+            writeln!(output, "  grpc_port: ${{GRPC_PORT:50051}}").unwrap();
+        }
         writeln!(output).unwrap();
 
         writeln!(output, "database:").unwrap();
-        writeln!(output, "  url: ${{DATABASE_URL}}").unwrap();
+        writeln!(output, "  url: \"${{DATABASE_URL}}\"").unwrap();
         writeln!(output, "  max_connections: ${{DB_MAX_CONNECTIONS:50}}").unwrap();
         writeln!(output, "  min_connections: ${{DB_MIN_CONNECTIONS:10}}").unwrap();
         writeln!(output).unwrap();
 
         writeln!(output, "logging:").unwrap();
-        writeln!(output, "  level: ${{LOG_LEVEL:info}}").unwrap();
+        writeln!(output, "  level: \"${{LOG_LEVEL:info}}\"").unwrap();
         writeln!(output, "  format: json").unwrap();
-        writeln!(output).unwrap();
-
-        writeln!(output, "tracing:").unwrap();
-        writeln!(output, "  enabled: true").unwrap();
-        writeln!(output, "  endpoint: ${{OTEL_EXPORTER_OTLP_ENDPOINT}}").unwrap();
-        writeln!(output).unwrap();
-
-        writeln!(output, "metrics:").unwrap();
-        writeln!(output, "  enabled: true").unwrap();
 
         Ok(output)
     }
@@ -266,7 +245,9 @@ impl ConfigGenerator {
         writeln!(output, "    pub module: ModuleConfig,").unwrap();
         writeln!(output, "    pub features: FeaturesConfig,").unwrap();
         writeln!(output, "    pub logging: LoggingConfig,").unwrap();
+        writeln!(output, "    #[serde(default)]").unwrap();
         writeln!(output, "    pub tracing: TracingConfig,").unwrap();
+        writeln!(output, "    #[serde(default)]").unwrap();
         writeln!(output, "    pub metrics: MetricsConfig,").unwrap();
         writeln!(output, "}}").unwrap();
         writeln!(output).unwrap();
@@ -276,6 +257,7 @@ impl ConfigGenerator {
         writeln!(output, "pub struct ServerConfig {{").unwrap();
         writeln!(output, "    pub host: String,").unwrap();
         writeln!(output, "    pub port: u16,").unwrap();
+        writeln!(output, "    #[serde(default = \"default_grpc_port\")]").unwrap();
         writeln!(output, "    pub grpc_port: u16,").unwrap();
         writeln!(output, "}}").unwrap();
         writeln!(output).unwrap();
@@ -318,7 +300,11 @@ impl ConfigGenerator {
         writeln!(output).unwrap();
 
         // Tracing config
-        writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
+        writeln!(
+            output,
+            "#[derive(Debug, Clone, Default, Serialize, Deserialize)]"
+        )
+        .unwrap();
         writeln!(output, "pub struct TracingConfig {{").unwrap();
         writeln!(output, "    pub enabled: bool,").unwrap();
         writeln!(output, "    pub exporter: Option<String>,").unwrap();
@@ -327,7 +313,11 @@ impl ConfigGenerator {
         writeln!(output).unwrap();
 
         // Metrics config
-        writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
+        writeln!(
+            output,
+            "#[derive(Debug, Clone, Default, Serialize, Deserialize)]"
+        )
+        .unwrap();
         writeln!(output, "pub struct MetricsConfig {{").unwrap();
         writeln!(output, "    pub enabled: bool,").unwrap();
         writeln!(output, "    pub endpoint: Option<String>,").unwrap();
@@ -464,6 +454,16 @@ impl ConfigGenerator {
         // Helper functions
         writeln!(
             output,
+            "/// gRPC port when `server.grpc_port` is absent (the YAML carries it only for a gRPC module)"
+        )
+        .unwrap();
+        writeln!(output, "fn default_grpc_port() -> u16 {{").unwrap();
+        writeln!(output, "    50051").unwrap();
+        writeln!(output, "}}").unwrap();
+        writeln!(output).unwrap();
+
+        writeln!(
+            output,
             "/// Merge two YAML values, with the second taking precedence"
         )
         .unwrap();
@@ -579,6 +579,12 @@ impl Generator for ConfigGenerator {
 }
 
 use crate::utils::to_snake_case;
+
+/// Whether the module serves gRPC (it names `grpc` in `generators: opt_in:` or
+/// `enabled:`, and does not disable it), so its config needs `server.grpc_port`.
+fn grpc_enabled(schema: &ResolvedSchema) -> bool {
+    !super::module::is_generator_disabled(schema, "grpc")
+}
 
 fn to_pascal_case(name: &str) -> String {
     name.split(['_', '-', ' '])
@@ -726,5 +732,84 @@ mod tests {
             .unwrap();
         assert!(dev_yml.contains("level: debug"));
         assert!(dev_yml.contains("format: pretty"));
+    }
+
+    /// Every `${...}` placeholder that fills a string value sits inside double quotes, so an
+    /// unset variable expands to `""` instead of a YAML null.
+    fn assert_string_placeholders_quoted(file: &str, yml: &str) {
+        for line in yml.lines().filter(|l| l.contains("${")) {
+            let value = line.split_once(": ").map_or("", |(_, v)| v.trim());
+            let numeric = [
+                "SERVER_PORT",
+                "GRPC_PORT",
+                "DB_MAX_CONNECTIONS",
+                "DB_MIN_CONNECTIONS",
+            ]
+            .iter()
+            .any(|n| value.contains(n));
+            if line.trim_start().starts_with('#') || numeric {
+                continue;
+            }
+            assert!(
+                value.starts_with("\"${") && value.ends_with('"'),
+                "{file}: placeholder not quoted: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_templates_quote_placeholders_and_emit_no_unread_sections() {
+        let schema = create_test_schema();
+        let output = ConfigGenerator::new().generate(&schema).unwrap();
+        for file in [
+            "config/application.yml",
+            "config/application-dev.yml",
+            "config/application-prod.yml",
+        ] {
+            let yml = output.files.get(&PathBuf::from(file)).unwrap();
+            assert_string_placeholders_quoted(file, yml);
+            let value: serde_yaml::Value = serde_yaml::from_str(yml).unwrap();
+            assert!(value.get("tracing").is_none(), "{file} emits tracing");
+            assert!(value.get("metrics").is_none(), "{file} emits metrics");
+            let grpc = value.get("server").and_then(|s| s.get("grpc_port"));
+            assert!(grpc.is_none(), "{file} emits server.grpc_port");
+            assert!(
+                !yml.contains("OTEL_EXPORTER_OTLP_ENDPOINT}"),
+                "{file}: OTEL endpoint without default"
+            );
+        }
+        let prod = output
+            .files
+            .get(&PathBuf::from("config/application-prod.yml"))
+            .unwrap();
+        assert!(prod.contains("url: \"${DATABASE_URL}\""));
+        // The config types still load a file without those sections.
+        let config_rs = output
+            .files
+            .get(&PathBuf::from("src/config/generated.rs"))
+            .unwrap();
+        assert!(config_rs.contains("#[serde(default)]\n    pub tracing: TracingConfig"));
+        assert!(config_rs.contains("#[serde(default)]\n    pub metrics: MetricsConfig"));
+        assert!(config_rs.contains("#[serde(default = \"default_grpc_port\")]\n    pub grpc_port"));
+    }
+
+    #[test]
+    fn grpc_port_is_emitted_when_the_module_opts_into_grpc() {
+        let mut schema = create_test_schema();
+        schema.schema.generators_config = Some(crate::parser::yaml_parser::GeneratorsConfig {
+            opt_in: Some(vec!["grpc".to_string()]),
+            ..Default::default()
+        });
+        let output = ConfigGenerator::new().generate(&schema).unwrap();
+        let app = output
+            .files
+            .get(&PathBuf::from("config/application.yml"))
+            .unwrap();
+        assert!(app.contains("  grpc_port: 50051"));
+        let prod = output
+            .files
+            .get(&PathBuf::from("config/application-prod.yml"))
+            .unwrap();
+        assert!(prod.contains("  grpc_port: ${GRPC_PORT:50051}"));
     }
 }

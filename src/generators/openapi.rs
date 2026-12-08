@@ -76,9 +76,16 @@ pub fn mount_segment(schema: Option<&str>) -> Option<&str> {
 ///
 /// A model in `public` keeps the bare path: it has no module segment to mount under.
 fn mounted_base_path(model: &Model, model_plural: &str) -> String {
-    match mount_segment(model.schema.as_deref()) {
-        Some(schema) => format!("/api/v1/{}/{}", schema, model_plural),
-        None => format!("/api/v1/{}", model_plural),
+    mounted_collection_path(model.schema.as_deref(), model_plural)
+}
+
+/// The collection path `/api/v1/[<segment>/]<collection>` for a model in `schema`. Other
+/// generators that call the routes (the integration-test suites) build their paths here, so
+/// they call exactly the path this document lists.
+pub(crate) fn mounted_collection_path(schema: Option<&str>, collection: &str) -> String {
+    match mount_segment(schema) {
+        Some(segment) => format!("/api/v1/{}/{}", segment, collection),
+        None => format!("/api/v1/{}", collection),
     }
 }
 

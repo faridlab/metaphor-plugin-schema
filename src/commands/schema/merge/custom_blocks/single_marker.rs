@@ -180,6 +180,58 @@ pub(super) fn parse_custom_regions(content: &str, generated_lines: &[String]) ->
     regions
 }
 
+/// For each line of `lines`, whether a merge carries it over as part of a
+/// CUSTOM region (markers included). Mirrors [`parse_custom_regions`]: a
+/// paired region covers its START through END marker, an inline tag covers
+/// its code line and the continuation lines up to a blank, and a whole-line
+/// START marker with no END marker protects nothing but itself, because the
+/// merge drops such a degenerate region. Named `CUSTOM METHODS` blocks are
+/// paired regions here too; phase 1 keeps them verbatim.
+pub(super) fn protected_line_mask(lines: &[&str]) -> Vec<bool> {
+    let mut mask = vec![false; lines.len()];
+    let mut i = 0;
+    while let Some(line) = lines.get(i) {
+        if !is_custom_start_marker(line) {
+            if is_custom_end_marker(line) {
+                mark(&mut mask, i);
+            }
+            i += 1;
+            continue;
+        }
+        mark(&mut mask, i);
+        i += 1;
+        let rest = lines.get(i..).unwrap_or_default();
+        let has_end_marker = rest
+            .iter()
+            .take_while(|l| !is_custom_start_marker(l))
+            .any(|l| is_custom_end_marker(l));
+        if has_end_marker {
+            while let Some(next) = lines.get(i) {
+                mark(&mut mask, i);
+                i += 1;
+                if is_custom_end_marker(next) {
+                    break;
+                }
+            }
+        } else if !is_whole_line_custom_marker(line) {
+            while let Some(next) = lines.get(i) {
+                if next.trim().is_empty() || is_custom_start_marker(next) {
+                    break;
+                }
+                mark(&mut mask, i);
+                i += 1;
+            }
+        }
+    }
+    mask
+}
+
+fn mark(mask: &mut [bool], i: usize) {
+    if let Some(slot) = mask.get_mut(i) {
+        *slot = true;
+    }
+}
+
 /// Insert the existing file's CUSTOM regions into the regenerated lines.
 ///
 /// 1. **Identity pairing** — pass 1 pairs by (name, indent, ordinal); pass 2

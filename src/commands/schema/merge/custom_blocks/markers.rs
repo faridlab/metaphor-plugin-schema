@@ -81,6 +81,20 @@ fn comment_starts_with(line: &str, prefix: &str) -> bool {
     first_comment_content(line).is_some_and(|c| c.starts_with(prefix))
 }
 
+/// The line with its trailing `//` comment removed (a `//` inside a string
+/// literal does not count), so `pub mod x; // note` compares equal to
+/// `pub mod x;`.
+pub(super) fn strip_line_comment(line: &str) -> &str {
+    match first_comment_content(line) {
+        // The comment content is a suffix of `line`; everything before its
+        // `//` introducer is the code part.
+        Some(comment) => line
+            .get(..line.len().saturating_sub(comment.len()))
+            .map_or(line, |head| head.trim_end().trim_end_matches("//")),
+        None => line,
+    }
+}
+
 /// Content following the line's first `//` comment introducer, ignoring `//`
 /// inside string literals. `None` when the line carries no comment.
 fn first_comment_content(line: &str) -> Option<&str> {

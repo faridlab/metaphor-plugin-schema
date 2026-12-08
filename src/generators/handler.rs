@@ -427,6 +427,13 @@ impl HandlerGenerator {
         let plural = model.collection_name();
         let sql_list = "SELECT action, actor, changed, reason, occurred_at, txid, ROW_NUMBER() OVER (ORDER BY occurred_at, txid) AS position, COUNT(*) OVER () AS total FROM auditlog.audit_trails WHERE subject_type = $1 AND subject_id = $2 ORDER BY occurred_at DESC, txid DESC";
         let sql_as_of = "SELECT action, changed, occurred_at FROM auditlog.audit_trails WHERE subject_type = $1 AND subject_id = $2 AND occurred_at <= $3 ORDER BY occurred_at ASC, txid ASC";
+        // The trail stores the subject's key as text. A model keyed by text (a version label)
+        // takes its key from the path as is; a Uuid key is parsed, so a malformed one is a 400.
+        let key_is_text = model
+            .fields
+            .iter()
+            .find(|f| f.is_primary_key())
+            .is_some_and(|f| matches!(&f.type_ref, crate::ast::TypeRef::Primitive(p) if p.rust_type() == "String"));
         let code = format!(
             r#"/// Query parameters of the nested subject-history route.
 #[derive(serde::Deserialize)]
@@ -443,14 +450,14 @@ pub struct {Model}HistoryQuery {{
 /// still resolve history: the trail outlives the row (no FK, by contract).
 pub async fn {snake}_history(
     axum::extract::State(pool): axum::extract::State<sqlx::PgPool>,
-    axum::extract::Path(id): axum::extract::Path<uuid::Uuid>,
+    axum::extract::Path(id): axum::extract::Path<{key_type}>,
     axum::extract::Query(q): axum::extract::Query<{Model}HistoryQuery>,
 ) -> axum::response::Response {{
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use serde_json::json;
     use sqlx::Row;
-    let subject_id = id.to_string();
+    let subject_id = {subject_id};
     // Trail reads fence like business reads (ADR-0029 decorator): they ride the
     // request's own connection, which already carries the fence variables. A
     // connection opened here would not: the scope binds only inside a
@@ -590,6 +597,8 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
             plural = plural,
             sql_list = sql_list,
             sql_as_of = sql_as_of,
+            key_type = if key_is_text { "String" } else { "uuid::Uuid" },
+            subject_id = if key_is_text { "id" } else { "id.to_string()" },
         );
         for line in code.lines() {
             writeln!(output, "{}", line).unwrap();
@@ -1373,12 +1382,15 @@ impl Generator for HandlerGenerator {
             .filter(|m| m.has_attribute("audited"))
             .map(|m| m.name.clone())
             .collect();
-        let model_names: Vec<String> = schema
+        // The models the parent mod.rs names: a hand-owned handler file is declared by its owner.
+        let hand_owned = &schema.schema.hand_owned.handlers;
+        let indexed: Vec<&Model> = schema
             .schema
             .models
             .iter()
-            .map(|m| m.name.clone())
+            .filter(|m| !hand_owned.contains(&m.name))
             .collect();
+        let model_names: Vec<&str> = indexed.iter().map(|m| m.name.as_str()).collect();
 
         for model in &schema.schema.models {
             // Find matching hook for this model
@@ -1397,12 +1409,15 @@ impl Generator for HandlerGenerator {
                 );
                 output.add_file(path, content);
 
-                // Create subdirectory mod.rs: src/presentation/http/{model}/mod.rs
-                let sub_mod_path =
-                    PathBuf::from(format!("src/presentation/http/{}/mod.rs", model_snake));
-                let sub_mod_content =
-                    build_subdirectory_mod(&model.name, &format!("{}_handler", model_snake));
-                output.add_file(sub_mod_path, sub_mod_content);
+                // Create subdirectory mod.rs: src/presentation/http/{model}/mod.rs, unless the
+                // owner of a hand-owned handler file declares the folder.
+                if !hand_owned.contains(&model.name) {
+                    let sub_mod_path =
+                        PathBuf::from(format!("src/presentation/http/{}/mod.rs", model_snake));
+                    let sub_mod_content =
+                        build_subdirectory_mod(&model.name, &format!("{}_handler", model_snake));
+                    output.add_file(sub_mod_path, sub_mod_content);
+                }
             } else {
                 // Flat structure (original)
                 let path = PathBuf::from(format!(
@@ -1456,14 +1471,14 @@ impl Generator for HandlerGenerator {
                 writeln!(mod_content, "    create_{}_write_routes,", model_snake).unwrap();
                 writeln!(mod_content, "    {}_permissions,", model_snake).unwrap();
                 // The @audited read surface rides the same export block.
-                if audited.contains(model.as_str()) {
+                if audited.contains(*model) {
                     writeln!(mod_content, "    create_{}_history_route,", model_snake).unwrap();
                 }
                 writeln!(mod_content, "}};").unwrap();
             }
         } else {
             // Flat structure
-            for model in &schema.schema.models {
+            for model in &indexed {
                 let model_snake = to_snake_case(&model.name);
                 writeln!(mod_content, "pub mod {}_handler;", model_snake).unwrap();
             }
@@ -1475,7 +1490,7 @@ impl Generator for HandlerGenerator {
 
             // Re-exports (only route factory functions — services are accessed via module directly)
             writeln!(mod_content, "// Re-exports").unwrap();
-            for model in &schema.schema.models {
+            for model in &indexed {
                 let model_snake = to_snake_case(&model.name);
                 if model.has_attribute("audited") {
                     writeln!(
@@ -1832,6 +1847,32 @@ mod tests {
         assert!(out.contains("(StatusCode::SERVICE_UNAVAILABLE, \"history_pool_unavailable\")"), "{out}");
     }
 
+    /// A model keyed by text takes its history key from the path as text: a `Path<Uuid>`
+    /// rejected every key of a model whose key is a version label.
+    #[test]
+    fn a_string_keyed_audited_model_reads_its_history_key_as_text() {
+        let mut schema = create_test_schema();
+        schema.schema.models.push(Model {
+            name: "ConsentText".to_string(),
+            attributes: vec![crate::ast::Attribute::new("audited")],
+            fields: vec![Field {
+                name: "version_id".to_string(),
+                type_ref: TypeRef::Primitive(PrimitiveType::String),
+                attributes: vec![crate::ast::Attribute::new("id")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let output = HandlerGenerator::new().generate(&schema).unwrap();
+        let handler =
+            &output.files[&PathBuf::from("src/presentation/http/consent_text_handler.rs")];
+        assert!(
+            handler.contains("axum::extract::Path(id): axum::extract::Path<String>,"),
+            "{handler}"
+        );
+        assert!(!handler.contains("Path<uuid::Uuid>"), "{handler}");
+    }
+
     #[test]
     fn test_audited_model_emits_the_nested_history_route() {
         let mut schema = create_test_schema();
@@ -2088,5 +2129,25 @@ mod tests {
         assert_eq!(pluralize("bus"), "buses");
         assert_eq!(pluralize("box"), "boxes");
         assert_eq!(pluralize("day"), "days");
+    }
+
+    /// A model whose file of this layer is hand-owned gets no line in the layer's index: a
+    /// generated `pub mod` doubled the hand declaration, and the generated `pub use` named
+    /// items the hand file does not define.
+    #[test]
+    fn a_hand_owned_model_file_gets_no_line_in_the_index() {
+        let mut schema = create_test_schema();
+        let store = crate::ast::Model::new("StoreProfile");
+        schema.schema.models.push(store);
+        let owned = &mut schema.schema.hand_owned.handlers;
+        owned.insert("StoreProfile".into());
+        let output = HandlerGenerator::new().generate(&schema).unwrap();
+        let index = &output.files[&PathBuf::from("src/presentation/http/mod.rs")];
+        assert!(!index.contains("store_profile"), "{index}");
+        assert!(!index.contains("StoreProfile"), "{index}");
+        assert!(
+            index.contains("user_"),
+            "the other models keep their lines: {index}"
+        );
     }
 }
