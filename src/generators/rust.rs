@@ -39,6 +39,34 @@ fn secret_keys(model: &Model) -> Vec<String> {
         .collect()
 }
 
+/// Appends one formatted line to generated source. Writing to a `String` cannot fail, so the
+/// unwrap lives here once, rather than at every line a template emits.
+#[allow(clippy::unwrap_used, reason = "fmt::Write for String never returns an error")]
+pub(crate) fn push_line(out: &mut String, line: std::fmt::Arguments<'_>) {
+    writeln!(out, "{line}").unwrap();
+}
+
+/// `Type::default()` for a Rust type written out in full, the form clippy's
+/// `default_trait_access` wants in place of a bare `Default::default()`. A generic type needs
+/// the qualified `<Type>::default()` spelling to parse in expression position.
+pub(crate) fn default_call(rust_type: &str) -> String {
+    if rust_type.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+        format!("{rust_type}::default()")
+    } else {
+        format!("<{rust_type}>::default()")
+    }
+}
+
+/// The most `apply_patch` match arms that stay under clippy's 100-line function limit once
+/// rustfmt has laid each arm out over five lines.
+const MAX_PATCH_ARMS: usize = 19;
+
+/// The most `bool` fields clippy accepts in one struct (`struct_excessive_bools`).
+pub(crate) const MAX_CLIPPY_BOOLS: usize = 3;
+
+/// The most parameters clippy accepts on one function (`too_many_arguments`).
+const MAX_CLIPPY_ARGUMENTS: usize = 7;
+
 impl RustGenerator {
     pub fn new() -> Self {
         Self
@@ -177,7 +205,7 @@ impl RustGenerator {
     fn generate_typed_id(&self, entity_name: &str, output: &mut String) {
         let id_type = format!("{}Id", entity_name);
 
-        writeln!(output, "/// Strongly-typed ID for {}", entity_name).unwrap();
+        push_line(output, format_args!("/// Strongly-typed ID for `{}`", entity_name));
         writeln!(
             output,
             "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]"
@@ -187,12 +215,15 @@ impl RustGenerator {
         writeln!(output, "pub struct {}(pub Uuid);", id_type).unwrap();
         writeln!(output).unwrap();
         writeln!(output, "impl {} {{", id_type).unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn new(id: Uuid) -> Self {{ Self(id) }}").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn generate() -> Self {{ Self(Uuid::new_v4()) }}"
         )
         .unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn into_inner(self) -> Uuid {{ self.0 }}").unwrap();
         writeln!(output, "}}").unwrap();
         writeln!(output).unwrap();
@@ -280,7 +311,7 @@ impl RustGenerator {
             } else if pk_type == "Uuid" {
                 "Uuid::new_v4()".to_string()
             } else {
-                "Default::default()".to_string()
+                default_call(&pk_type)
             }
         } else if field.has_attribute("audit_metadata") {
             "AuditMetadata::default()".to_string()
@@ -291,7 +322,7 @@ impl RustGenerator {
             // (bool defaults to false, numbers to 0, String to "", etc.)
             match field.name.as_str() {
                 "created_at" | "updated_at" => "Utc::now()".to_string(),
-                _ => "Default::default()".to_string(),
+                _ => default_call(&self.type_to_rust(&field.type_ref)),
             }
         }
     }
@@ -325,7 +356,7 @@ impl RustGenerator {
                             // Use Default::default() — generated enums always impl Default
                             Some(format!("{}::default()", rust_type))
                         } else {
-                            Some("Default::default()".to_string())
+                            Some(default_call(&rust_type))
                         }
                     }
                 }
@@ -339,6 +370,8 @@ impl RustGenerator {
                 }
                 if s_trimmed.starts_with('{') || s_trimmed.starts_with('[') {
                     Some(format!("serde_json::json!({})", s_trimmed))
+                } else if s.is_empty() {
+                    Some("String::new()".to_string())
                 } else {
                     Some(format!("\"{}\".to_string()", s))
                 }
@@ -369,6 +402,7 @@ impl RustGenerator {
         entity: Option<&Entity>,
         state_machine: Option<&StateMachine>,
         sm_type_name: Option<&str>,
+        enums: &[EnumDef],
         output: &mut String,
     ) {
         let name = &model.name;
@@ -379,7 +413,8 @@ impl RustGenerator {
         writeln!(output, "impl {} {{", name).unwrap();
 
         // Builder static method
-        writeln!(output, "    /// Create a builder for {}", name).unwrap();
+        push_line(output, format_args!("    /// Create a builder for `{}`", name));
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn builder() -> {}Builder {{", name).unwrap();
         // Qualified call: a builder field literally named `default` emits an
         // inherent `fn default(self, ..)` setter that shadows the trait method.
@@ -406,7 +441,27 @@ impl RustGenerator {
                 })
                 .collect();
 
-            writeln!(output, "    /// Create a new {} with required fields", name).unwrap();
+            push_line(output, format_args!("    /// Create a new `{}` with required fields", name));
+            output.push_str("    #[must_use]\n");
+            // The signature is public API (one parameter per required column), so these lints
+            // cannot be removed; `builder()` is the way to build a wide entity.
+            let bool_params = param_fields
+                .iter()
+                .filter(|f| self.type_to_rust(&f.type_ref) == "bool")
+                .count();
+            let mut wide_lints = Vec::new();
+            if params.len() > MAX_CLIPPY_ARGUMENTS {
+                wide_lints.push("clippy::too_many_arguments");
+            }
+            if bool_params > MAX_CLIPPY_BOOLS {
+                wide_lints.push("clippy::fn_params_excessive_bools");
+            }
+            if !wide_lints.is_empty() {
+                push_line(output, format_args!(
+                    "    #[allow({}, reason = \"one parameter per required column; use builder() for a wide entity\")]",
+                    wide_lints.join(", ")
+                ));
+            }
             writeln!(output, "    pub fn new({}) -> Self {{", params.join(", ")).unwrap();
             writeln!(output, "        Self {{").unwrap();
 
@@ -432,6 +487,13 @@ impl RustGenerator {
 
         // ID accessor
         writeln!(output, "    /// Get the entity's unique identifier").unwrap();
+        if pk_type.starts_with("Option<") {
+            output.push_str("    ///\n");
+            output.push_str("    /// # Panics\n");
+            output.push_str("    ///\n");
+            output.push_str("    /// Panics if the entity has not been given an id yet; check `is_new()` first.\n");
+        }
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn id(&self) -> &{} {{",
@@ -454,6 +516,7 @@ impl RustGenerator {
         // Strongly-typed ID accessor (only for Uuid primary keys)
         if pk_type == "Uuid" {
             writeln!(output, "    /// Get a strongly-typed ID for this entity").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn typed_id(&self) -> {}Id {{", name).unwrap();
             writeln!(output, "        {}Id(self.{})", name, pk_field).unwrap();
             writeln!(output, "    }}").unwrap();
@@ -467,6 +530,7 @@ impl RustGenerator {
                 "    /// Check if this is a new entity (not yet persisted)"
             )
             .unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn is_new(&self) -> bool {{").unwrap();
             writeln!(output, "        self.{}.is_none()", pk_field).unwrap();
             writeln!(output, "    }}").unwrap();
@@ -477,6 +541,7 @@ impl RustGenerator {
         if self.has_audit_metadata(model) {
             // created_at accessor
             writeln!(output, "    /// Get when this entity was created").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(
                 output,
                 "    pub fn created_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -488,6 +553,7 @@ impl RustGenerator {
 
             // updated_at accessor
             writeln!(output, "    /// Get when this entity was last updated").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(
                 output,
                 "    pub fn updated_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -499,6 +565,7 @@ impl RustGenerator {
 
             // is_deleted accessor
             writeln!(output, "    /// Check if this entity is soft deleted").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn is_deleted(&self) -> bool {{").unwrap();
             writeln!(output, "        self.metadata.deleted_at.is_some()").unwrap();
             writeln!(output, "    }}").unwrap();
@@ -510,6 +577,7 @@ impl RustGenerator {
                 "    /// Check if this entity is active (not deleted)"
             )
             .unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn is_active(&self) -> bool {{").unwrap();
             writeln!(output, "        self.metadata.deleted_at.is_none()").unwrap();
             writeln!(output, "    }}").unwrap();
@@ -517,6 +585,7 @@ impl RustGenerator {
 
             // deleted_at accessor
             writeln!(output, "    /// Get when this entity was deleted").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(
                 output,
                 "    pub fn deleted_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -528,6 +597,7 @@ impl RustGenerator {
 
             // created_by accessor
             writeln!(output, "    /// Get who created this entity").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn created_by(&self) -> Option<&Uuid> {{").unwrap();
             writeln!(output, "        self.metadata.created_by.as_ref()").unwrap();
             writeln!(output, "    }}").unwrap();
@@ -535,6 +605,7 @@ impl RustGenerator {
 
             // updated_by accessor
             writeln!(output, "    /// Get who last updated this entity").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn updated_by(&self) -> Option<&Uuid> {{").unwrap();
             writeln!(output, "        self.metadata.updated_by.as_ref()").unwrap();
             writeln!(output, "    }}").unwrap();
@@ -542,6 +613,7 @@ impl RustGenerator {
 
             // deleted_by accessor
             writeln!(output, "    /// Get who deleted this entity").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn deleted_by(&self) -> Option<&Uuid> {{").unwrap();
             writeln!(output, "        self.metadata.deleted_by.as_ref()").unwrap();
             writeln!(output, "    }}").unwrap();
@@ -551,6 +623,7 @@ impl RustGenerator {
         else if self.has_created_at(model) {
             writeln!(output, "    /// Get when this entity was created").unwrap();
             if self.is_field_optional(model, "created_at") {
+                output.push_str("    #[must_use]\n");
                 writeln!(
                     output,
                     "    pub fn created_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -558,6 +631,7 @@ impl RustGenerator {
                 .unwrap();
                 writeln!(output, "        self.created_at.as_ref()").unwrap();
             } else {
+                output.push_str("    #[must_use]\n");
                 writeln!(output, "    pub fn created_at(&self) -> &DateTime<Utc> {{").unwrap();
                 writeln!(output, "        &self.created_at").unwrap();
             }
@@ -569,6 +643,7 @@ impl RustGenerator {
         if !self.has_audit_metadata(model) && self.has_updated_at(model) {
             writeln!(output, "    /// Get when this entity was last updated").unwrap();
             if self.is_field_optional(model, "updated_at") {
+                output.push_str("    #[must_use]\n");
                 writeln!(
                     output,
                     "    pub fn updated_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -576,6 +651,7 @@ impl RustGenerator {
                 .unwrap();
                 writeln!(output, "        self.updated_at.as_ref()").unwrap();
             } else {
+                output.push_str("    #[must_use]\n");
                 writeln!(output, "    pub fn updated_at(&self) -> &DateTime<Utc> {{").unwrap();
                 writeln!(output, "        &self.updated_at").unwrap();
             }
@@ -589,6 +665,7 @@ impl RustGenerator {
             let has_is_deleted = self.has_is_deleted_field(model);
 
             writeln!(output, "    /// Check if this entity is soft deleted").unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn is_deleted(&self) -> bool {{").unwrap();
             if has_is_deleted {
                 // Use the explicit is_deleted boolean field
@@ -609,6 +686,7 @@ impl RustGenerator {
                 "    /// Check if this entity is active (not deleted)"
             )
             .unwrap();
+            output.push_str("    #[must_use]\n");
             writeln!(output, "    pub fn is_active(&self) -> bool {{").unwrap();
             if has_is_deleted {
                 writeln!(output, "        !self.is_deleted").unwrap();
@@ -622,6 +700,7 @@ impl RustGenerator {
 
             writeln!(output, "    /// Get when this entity was deleted").unwrap();
             if deleted_at_optional {
+                output.push_str("    #[must_use]\n");
                 writeln!(
                     output,
                     "    pub fn deleted_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -630,6 +709,7 @@ impl RustGenerator {
                 writeln!(output, "        self.deleted_at.as_ref()").unwrap();
             } else if has_is_deleted {
                 // Non-optional deleted_at with is_deleted flag - return Option based on flag
+                output.push_str("    #[must_use]\n");
                 writeln!(
                     output,
                     "    pub fn deleted_at(&self) -> Option<&DateTime<Utc>> {{"
@@ -642,6 +722,7 @@ impl RustGenerator {
                 .unwrap();
             } else {
                 // Non-optional deleted_at without is_deleted - return direct reference
+                output.push_str("    #[must_use]\n");
                 writeln!(output, "    pub fn deleted_at(&self) -> &DateTime<Utc> {{").unwrap();
                 writeln!(output, "        &self.deleted_at").unwrap();
             }
@@ -659,6 +740,7 @@ impl RustGenerator {
 
                 writeln!(output, "    /// Get the current status").unwrap();
                 if status_type.starts_with("Option<") {
+                    output.push_str("    #[must_use]\n");
                     writeln!(
                         output,
                         "    pub fn status(&self) -> Option<&{}> {{",
@@ -667,6 +749,7 @@ impl RustGenerator {
                     .unwrap();
                     writeln!(output, "        self.status.as_ref()").unwrap();
                 } else {
+                    output.push_str("    #[must_use]\n");
                     writeln!(output, "    pub fn status(&self) -> &{} {{", inner_type).unwrap();
                     writeln!(output, "        &self.status").unwrap();
                 }
@@ -687,11 +770,12 @@ impl RustGenerator {
                 writeln!(output, "    ///").unwrap();
                 writeln!(
                     output,
-                    "    /// Uses argon2 for secure password verification."
+                    "    /// Uses `argon2` for secure password verification."
                 )
                 .unwrap();
                 if is_optional {
-                    writeln!(output, "    /// Returns true if no password is set (hash is None) and no password is provided.").unwrap();
+                    output.push_str("    /// Returns `true` if no password is set (hash is `None`) and no password is provided.\n");
+                    output.push_str("    #[must_use]\n");
                     writeln!(
                         output,
                         "    pub fn verify_password(&self, password: Option<&str>) -> bool {{"
@@ -731,6 +815,7 @@ impl RustGenerator {
                     writeln!(output, "        }}").unwrap();
                     writeln!(output, "    }}").unwrap();
                 } else {
+                    output.push_str("    #[must_use]\n");
                     writeln!(
                         output,
                         "    pub fn verify_password(&self, password: &str) -> bool {{"
@@ -762,7 +847,11 @@ impl RustGenerator {
                 // Also generate a hash_password helper as associated function
                 writeln!(output, "    /// Hash a password for storage").unwrap();
                 writeln!(output, "    ///").unwrap();
-                writeln!(output, "    /// Uses argon2 with default parameters.").unwrap();
+                output.push_str("    /// Uses `argon2` with default parameters.\n");
+                output.push_str("    ///\n");
+                output.push_str("    /// # Errors\n");
+                output.push_str("    ///\n");
+                output.push_str("    /// Returns the hasher's message when hashing fails.\n");
                 writeln!(
                     output,
                     "    pub fn hash_password(password: &str) -> Result<String, String> {{"
@@ -820,7 +909,8 @@ impl RustGenerator {
                     let field_name = escape_rust_keyword(&field.name);
                     let inner_type = self.type_to_rust(field.type_ref.inner_type().unwrap());
                     writeln!(output).unwrap();
-                    writeln!(output, "    /// Set the {} field (chainable)", field.name).unwrap();
+                    push_line(output, format_args!("    /// Set the `{}` field (chainable)", field.name));
+                    output.push_str("    #[must_use]\n");
                     writeln!(
                         output,
                         "    pub fn with_{}(mut self, value: {}) -> Self {{",
@@ -860,6 +950,15 @@ impl RustGenerator {
                     _ => self.type_to_rust(&f.type_ref),
                 })
                 .unwrap_or_else(|| "String".to_string());
+            // A schema enum parses with `Err = String`, which the machine's error takes as is;
+            // any other type's parse error is converted by `to_string()`.
+            let to_state_error = |field_type: &str| {
+                if enums.iter().any(|e| to_pascal_case(&e.name) == field_type) {
+                    "StateMachineError::InvalidState"
+                } else {
+                    "|e| StateMachineError::InvalidState(e.to_string())"
+                }
+            };
             writeln!(output).unwrap();
             writeln!(
                 output,
@@ -875,11 +974,13 @@ impl RustGenerator {
             writeln!(output).unwrap();
             writeln!(
                 output,
-                "    /// Transition to a new state via the {} state machine.",
+                "    /// Transition to a new state via the `{}` state machine.",
                 sm_field
             )
             .unwrap();
             writeln!(output, "    ///").unwrap();
+            output.push_str("    /// # Errors\n");
+            output.push_str("    ///\n");
             writeln!(
                 output,
                 "    /// Returns `Err` if the transition is not permitted from the current state."
@@ -913,9 +1014,10 @@ impl RustGenerator {
                 writeln!(
                     output,
                     "        self.{field} = new_state.map(|s| s.to_string().parse::<{field_type}>()\
-                    \n            .map_err(|e| StateMachineError::InvalidState(e.to_string()))).transpose()?;",
+                    \n            .map_err({to_error})).transpose()?;",
                     field = sm_field,
-                    field_type = sm_field_inner_type
+                    field_type = sm_field_inner_type,
+                    to_error = to_state_error(&sm_field_inner_type)
                 )
                 .unwrap();
                 writeln!(output, "        Ok(())").unwrap();
@@ -944,9 +1046,10 @@ impl RustGenerator {
                 writeln!(
                     output,
                     "        self.{field} = new_state.to_string().parse::<{field_type}>()\
-                    \n            .map_err(|e| StateMachineError::InvalidState(e.to_string()))?;",
+                    \n            .map_err({to_error})?;",
                     field = sm_field,
-                    field_type = sm_field_rust_type
+                    field_type = sm_field_rust_type,
+                    to_error = to_state_error(&sm_field_rust_type)
                 )
                 .unwrap();
                 writeln!(output, "        Ok(())").unwrap();
@@ -983,24 +1086,45 @@ impl RustGenerator {
                     "    /// Apply partial updates from a map of field name to JSON value"
                 )
                 .unwrap();
-                writeln!(output, "    pub fn apply_patch(&mut self, fields: std::collections::HashMap<String, serde_json::Value>) {{").unwrap();
-                writeln!(output, "        for (key, value) in fields {{").unwrap();
-                writeln!(output, "            match key.as_str() {{").unwrap();
-
-                for field in &patchable_fields {
-                    // Skip state machine field — callers must use transition_to() (Phase 2)
-                    if state_machine.map_or(false, |sm| sm.field == field.name) {
-                        continue;
-                    }
-                    let field_name = escape_rust_keyword(&field.name);
-                    writeln!(output, "                \"{}\" => {{", field.name).unwrap();
-                    writeln!(output, "                    if let Ok(v) = serde_json::from_value(value) {{ self.{} = v; }}", field_name).unwrap();
-                    writeln!(output, "                }}").unwrap();
+                // Skip the state machine field — callers must use transition_to() (Phase 2)
+                let arms: Vec<&&crate::ast::Field> = patchable_fields
+                    .iter()
+                    .filter(|f| state_machine.is_none_or(|sm| sm.field != f.name))
+                    .collect();
+                let fields_param = if arms.is_empty() { "_fields" } else { "fields" };
+                if arms.is_empty() {
+                    // Every patchable column is moved by a state-machine verb: nothing to apply.
+                    output.push_str("    #[allow(clippy::unused_self, reason = \"every patchable column is moved by a state-machine verb\")]\n");
+                } else if arms.len() > MAX_PATCH_ARMS {
+                    output.push_str("    #[allow(clippy::too_many_lines, reason = \"one match arm per patchable column\")]\n");
                 }
-
-                writeln!(output, "                _ => {{}} // ignore unknown fields").unwrap();
-                writeln!(output, "            }}").unwrap();
-                writeln!(output, "        }}").unwrap();
+                push_line(output, format_args!("    pub fn apply_patch(&mut self, {fields_param}: std::collections::HashMap<String, serde_json::Value>) {{"));
+                match arms.as_slice() {
+                    [] => {}
+                    // A `match` with one arm and a wildcard is clippy's `single_match`.
+                    [field] => {
+                        let field_name = escape_rust_keyword(&field.name);
+                        output.push_str("        for (key, value) in fields {\n");
+                        push_line(output, format_args!("            if key != \"{}\" {{", field.name));
+                        output.push_str("                continue; // ignore unknown fields\n");
+                        output.push_str("            }\n");
+                        push_line(output, format_args!("            if let Ok(v) = serde_json::from_value(value) {{ self.{} = v; }}", field_name));
+                        output.push_str("        }\n");
+                    }
+                    _ => {
+                        output.push_str("        for (key, value) in fields {\n");
+                        output.push_str("            match key.as_str() {\n");
+                        for field in &arms {
+                            let field_name = escape_rust_keyword(&field.name);
+                            push_line(output, format_args!("                \"{}\" => {{", field.name));
+                            push_line(output, format_args!("                    if let Ok(v) = serde_json::from_value(value) {{ self.{} = v; }}", field_name));
+                            output.push_str("                }\n");
+                        }
+                        output.push_str("                _ => {} // ignore unknown fields\n");
+                        output.push_str("            }\n");
+                        output.push_str("        }\n");
+                    }
+                }
                 writeln!(output, "    }}").unwrap();
             }
         }
@@ -1074,17 +1198,17 @@ impl RustGenerator {
 
         // ---- Builder struct ----
         writeln!(output).unwrap();
-        writeln!(output, "/// Builder for {} entity", name).unwrap();
+        push_line(output, format_args!("/// Builder for the `{}` entity", name));
         writeln!(output, "///").unwrap();
         writeln!(
             output,
-            "/// Provides a fluent API for constructing {} instances.",
+            "/// Provides a fluent API for constructing `{}` instances.",
             name
         )
         .unwrap();
         writeln!(
             output,
-            "/// System fields (id, metadata, timestamps) are auto-initialized."
+            "/// System fields (`id`, `metadata`, timestamps) are auto-initialized."
         )
         .unwrap();
         writeln!(output, "#[derive(Debug, Clone, Default)]").unwrap();
@@ -1123,16 +1247,17 @@ impl RustGenerator {
             if let Some(default_expr) = self.builder_field_default_expr(field, schema) {
                 writeln!(
                     output,
-                    "    /// Set the {} field (default: `{}`)",
+                    "    /// Set the `{}` field (default: `{}`)",
                     field.name, default_expr
                 )
                 .unwrap();
             } else if field.type_ref.is_optional() {
-                writeln!(output, "    /// Set the {} field (optional)", field.name).unwrap();
+                push_line(output, format_args!("    /// Set the `{}` field (optional)", field.name));
             } else {
-                writeln!(output, "    /// Set the {} field (required)", field.name).unwrap();
+                push_line(output, format_args!("    /// Set the `{}` field (required)", field.name));
             }
 
+            output.push_str("    #[must_use]\n");
             writeln!(
                 output,
                 "    pub fn {}(mut self, value: {}) -> Self {{",
@@ -1146,11 +1271,11 @@ impl RustGenerator {
         }
 
         // build() method
-        writeln!(output, "    /// Build the {} entity", name).unwrap();
+        push_line(output, format_args!("    /// Build the `{}` entity", name));
         writeln!(output, "    ///").unwrap();
         writeln!(
             output,
-            "    /// Returns Err if any required field without a default is missing."
+            "    /// # Errors\n    ///\n    /// Returns `Err` if any required field without a default is missing."
         )
         .unwrap();
         writeln!(
@@ -1196,8 +1321,10 @@ impl RustGenerator {
                 writeln!(output, "            {}: self.{},", field_name, field_name).unwrap();
             } else if let Some(default_expr) = self.builder_field_default_expr(field, schema) {
                 // Required with @default: unwrap_or (unwrap_or_default when the
-                // default is a Default::default() call — clippy::unwrap_or_default)
-                if default_expr == "Default::default()" || default_expr.ends_with("::default()") {
+                // default is the type's own default — clippy::unwrap_or_default)
+                if default_expr.ends_with("::default()")
+                    || matches!(default_expr.as_str(), "Vec::new()" | "String::new()")
+                {
                     writeln!(
                         output,
                         "            {}: self.{}.unwrap_or_default(),",
@@ -1446,14 +1573,16 @@ impl RustGenerator {
             writeln!(output, "    }}").unwrap();
         }
 
+        let pk_type = self.get_pk_type(model);
         writeln!(output, "    fn entity_id(&self) -> String {{").unwrap();
-        writeln!(output, "        self.{}.to_string()", pk_field).unwrap();
+        // A text key is copied out; `to_string()` on a `String` is the `implicit_clone` lint.
+        let to_text = if pk_type == "String" { "clone" } else { "to_string" };
+        push_line(output, format_args!("        self.{}.{}()", pk_field, to_text));
         writeln!(output, "    }}").unwrap();
 
         // The key arrives as text; it is stored by the key's declared type. A key that is
         // itself text (a version label, a token hash) is taken as is, so a non-Uuid key
         // never meets a Uuid parse; a text that does not parse leaves the key unchanged.
-        let pk_type = self.get_pk_type(model);
         let (parse, value) = match pk_type.as_str() {
             "String" => (None, "id"),
             "Option<String>" => (None, "Some(id)"),
@@ -1494,17 +1623,17 @@ impl RustGenerator {
         }
         writeln!(output, "    }}").unwrap();
 
+        // An entity without the column ignores the value: the parameter is named `_ts`.
+        let ts = if has_audit || has_direct_created_at { "ts" } else { "_ts" };
         writeln!(
             output,
-            "    fn set_created_at(&mut self, ts: chrono::DateTime<chrono::Utc>) {{"
+            "    fn set_created_at(&mut self, {ts}: chrono::DateTime<chrono::Utc>) {{"
         )
         .unwrap();
         if has_audit {
             writeln!(output, "        self.metadata.created_at = Some(ts);").unwrap();
         } else if has_direct_created_at {
             writeln!(output, "        self.created_at = ts;").unwrap();
-        } else {
-            writeln!(output, "        let _ = ts;").unwrap();
         }
         writeln!(output, "    }}").unwrap();
 
@@ -1523,17 +1652,17 @@ impl RustGenerator {
         }
         writeln!(output, "    }}").unwrap();
 
+        // An entity without the column ignores the value: the parameter is named `_ts`.
+        let ts = if has_audit || has_direct_updated_at { "ts" } else { "_ts" };
         writeln!(
             output,
-            "    fn set_updated_at(&mut self, ts: chrono::DateTime<chrono::Utc>) {{"
+            "    fn set_updated_at(&mut self, {ts}: chrono::DateTime<chrono::Utc>) {{"
         )
         .unwrap();
         if has_audit {
             writeln!(output, "        self.metadata.updated_at = Some(ts);").unwrap();
         } else if has_direct_updated_at {
             writeln!(output, "        self.updated_at = ts;").unwrap();
-        } else {
-            writeln!(output, "        let _ = ts;").unwrap();
         }
         writeln!(output, "    }}").unwrap();
 
@@ -1552,17 +1681,17 @@ impl RustGenerator {
         }
         writeln!(output, "    }}").unwrap();
 
+        // An entity without the column ignores the value: the parameter is named `_ts`.
+        let ts = if has_audit || has_direct_deleted_at { "ts" } else { "_ts" };
         writeln!(
             output,
-            "    fn set_deleted_at(&mut self, ts: Option<chrono::DateTime<chrono::Utc>>) {{"
+            "    fn set_deleted_at(&mut self, {ts}: Option<chrono::DateTime<chrono::Utc>>) {{"
         )
         .unwrap();
         if has_audit {
             writeln!(output, "        self.metadata.deleted_at = ts;").unwrap();
         } else if has_direct_deleted_at {
             writeln!(output, "        self.deleted_at = ts;").unwrap();
-        } else {
-            writeln!(output, "        let _ = ts;").unwrap();
         }
         writeln!(output, "    }}").unwrap();
 
@@ -1819,9 +1948,18 @@ impl RustGenerator {
             )
             .unwrap();
             writeln!(output, "        match relation {{").unwrap();
+            // Relations to models with the same secrets share one arm (clippy's `match_same_arms`).
+            let mut arms: Vec<(Vec<&str>, &Vec<String>)> = Vec::new();
             for (rel, keys) in &relation_secrets {
+                match arms.iter_mut().find(|(_, k)| *k == keys) {
+                    Some((relations, _)) => relations.push(rel),
+                    None => arms.push((vec![rel.as_str()], keys)),
+                }
+            }
+            for (relations, keys) in &arms {
+                let patterns: Vec<String> = relations.iter().map(|r| format!("\"{r}\"")).collect();
                 let joined: Vec<String> = keys.iter().map(|f| format!("\"{f}\"")).collect();
-                writeln!(output, "            \"{rel}\" => &[{}],", joined.join(", ")).unwrap();
+                push_line(output, format_args!("            {} => &[{}],", patterns.join(" | "), joined.join(", ")));
             }
             writeln!(output, "            _ => &[],").unwrap();
             writeln!(output, "        }}").unwrap();
@@ -2049,6 +2187,17 @@ impl RustGenerator {
         )
         .unwrap();
 
+        // One struct per table row: the schema declares each flag as a column, so more than
+        // three `bool` fields cannot be folded into an enum or a bit set.
+        let bool_columns = model
+            .fields
+            .iter()
+            .filter(|f| self.type_to_rust(&f.type_ref) == "bool")
+            .count();
+        if bool_columns > MAX_CLIPPY_BOOLS {
+            output.push_str("#[allow(clippy::struct_excessive_bools, reason = \"each flag is a column the schema declares\")]\n");
+        }
+
         // Struct
         writeln!(output, "pub struct {} {{", model.name).unwrap();
 
@@ -2122,6 +2271,7 @@ impl RustGenerator {
             self.find_state_machine_hook(model, schema)
                 .map(|h| h.type_prefix())
                 .as_deref(),
+            &schema.schema.enums,
             &mut output,
         );
         // Generate backbone_core::PersistentEntity implementation
@@ -2341,10 +2491,18 @@ impl RustGenerator {
         let pascal_enum_name = to_pascal_case(enum_name);
         let escaped_enum_name = escape_rust_keyword(&pascal_enum_name);
 
+        // The variant marked `@default` becomes the derived `Default`: a hand-written impl that
+        // returns one unit variant is what clippy's `derivable_impls` asks to be a derive.
+        let default_variant = enum_def
+            .variants
+            .iter()
+            .find(|v| v.attributes.iter().any(|a| a.name == "default"));
+
         // Enum derives - Type IS a derive macro from sqlx
         writeln!(
             output,
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]"
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type{})]",
+            if default_variant.is_some() { ", Default" } else { "" }
         )
         .unwrap();
         writeln!(
@@ -2387,6 +2545,9 @@ impl RustGenerator {
             if serde_snake_case(&variant_name) != label {
                 writeln!(output, "    #[serde(rename = \"{label}\")]").unwrap();
                 writeln!(output, "    #[sqlx(rename = \"{label}\")]").unwrap();
+            }
+            if default_variant.is_some_and(|d| d.name == variant.name) {
+                output.push_str("    #[default]\n");
             }
             writeln!(output, "    {},", variant_name).unwrap();
         }
@@ -2448,32 +2609,13 @@ impl RustGenerator {
 
         writeln!(
             output,
-            "            _ => Err(format!(\"Unknown {} variant: {{}}\", s)),",
+            "            _ => Err(format!(\"Unknown {} variant: {{s}}\")),",
             enum_def.name
         )
         .unwrap();
         writeln!(output, "        }}").unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output, "}}").unwrap();
-
-        // Implement Default if there's a default variant
-        if let Some(default_variant) = enum_def
-            .variants
-            .iter()
-            .find(|v| v.attributes.iter().any(|a| a.name == "default"))
-        {
-            writeln!(output).unwrap();
-            writeln!(output, "impl Default for {} {{", escaped_enum_name).unwrap();
-            writeln!(output, "    fn default() -> Self {{").unwrap();
-            writeln!(
-                output,
-                "        Self::{}",
-                to_pascal_case(&default_variant.name)
-            )
-            .unwrap();
-            writeln!(output, "    }}").unwrap();
-            writeln!(output, "}}").unwrap();
-        }
 
         Ok(output)
     }
@@ -2775,17 +2917,19 @@ impl Generator for RustGenerator {
         writeln!(mod_content, "impl AuditMetadata {{").unwrap();
         writeln!(
             mod_content,
-            "    /// Create new audit metadata with created_at set to now"
+            "    /// Create new audit metadata with `created_at` set to now"
         )
         .unwrap();
+        mod_content.push_str("    #[must_use]\n");
         writeln!(mod_content, "    pub fn new() -> Self {{").unwrap();
         writeln!(mod_content, "        Self {{").unwrap();
         writeln!(mod_content, "            created_at: Some(Utc::now()),").unwrap();
-        writeln!(mod_content, "            ..Default::default()").unwrap();
+        mod_content.push_str("            ..Self::default()\n");
         writeln!(mod_content, "        }}").unwrap();
         writeln!(mod_content, "    }}").unwrap();
         writeln!(mod_content).unwrap();
         writeln!(mod_content, "    /// Create with creator ID").unwrap();
+        mod_content.push_str("    #[must_use]\n");
         writeln!(
             mod_content,
             "    pub fn with_creator(creator_id: Uuid) -> Self {{"
@@ -2794,11 +2938,11 @@ impl Generator for RustGenerator {
         writeln!(mod_content, "        Self {{").unwrap();
         writeln!(mod_content, "            created_at: Some(Utc::now()),").unwrap();
         writeln!(mod_content, "            created_by: Some(creator_id),").unwrap();
-        writeln!(mod_content, "            ..Default::default()").unwrap();
+        mod_content.push_str("            ..Self::default()\n");
         writeln!(mod_content, "        }}").unwrap();
         writeln!(mod_content, "    }}").unwrap();
         writeln!(mod_content).unwrap();
-        writeln!(mod_content, "    /// Touch the record (update updated_at)").unwrap();
+        mod_content.push_str("    /// Touch the record (update `updated_at`)\n");
         writeln!(mod_content, "    pub fn touch(&mut self) {{").unwrap();
         writeln!(mod_content, "        self.updated_at = Some(Utc::now());").unwrap();
         writeln!(mod_content, "    }}").unwrap();
@@ -2835,6 +2979,7 @@ impl Generator for RustGenerator {
         writeln!(mod_content, "    }}").unwrap();
         writeln!(mod_content).unwrap();
         writeln!(mod_content, "    /// Check if record is deleted").unwrap();
+        mod_content.push_str("    #[must_use]\n");
         writeln!(mod_content, "    pub fn is_deleted(&self) -> bool {{").unwrap();
         writeln!(mod_content, "        self.deleted_at.is_some()").unwrap();
         writeln!(mod_content, "    }}").unwrap();
@@ -2844,6 +2989,7 @@ impl Generator for RustGenerator {
             "    /// Check if record is active (not deleted)"
         )
         .unwrap();
+        mod_content.push_str("    #[must_use]\n");
         writeln!(mod_content, "    pub fn is_active(&self) -> bool {{").unwrap();
         writeln!(mod_content, "        self.deleted_at.is_none()").unwrap();
         writeln!(mod_content, "    }}").unwrap();
@@ -3025,7 +3171,7 @@ mod tests {
             },
         ];
         let file = generate_entity_file(model, "src/domain/entity/menu.rs");
-        assert!(file.contains("roles: self.roles.unwrap_or(Vec::new())"), "{file}");
+        assert!(file.contains("roles: self.roles.unwrap_or_default()"), "{file}");
         assert!(!file.contains("serde_json::json!({})"), "a list is not a JSON object");
     }
 
@@ -3597,5 +3743,353 @@ mod tests {
             !set_id.contains("Uuid"),
             "a string key must not be parsed as a Uuid: {set_id}"
         );
+    }
+
+    // ── Lint-clean output ─────────────────────────────────────────────────────
+    //
+    // The generated entity files are compiled under `clippy::pedantic` by the consumer. Each
+    // test pins one lint's cause in the emitted text, so a template change that brings it back
+    // fails here rather than in a consumer's gate.
+
+    /// A model with a Uuid key, eight required columns, four `bool` columns and an enum column.
+    fn wide_account_schema() -> ModuleSchema {
+        let yaml = "models:\n  - name: LedgerAccount\n    collection: ledger_accounts\n    fields:\n      id:\n        type: uuid\n        attributes: [\"@id\"]\n      display_name:\n        type: string\n      owner_id:\n        type: uuid\n      parent_id:\n        type: uuid\n      currency:\n        type: string\n      balance:\n        type: decimal\n      limit_amount:\n        type: decimal\n      kind:\n        type: AccountKind\n        attributes: [\"@default(asset)\"]\n      is_open:\n        type: bool\n      is_frozen:\n        type: bool\n      is_internal:\n        type: bool\n      is_visible:\n        type: bool\n      note:\n        type: string?\n";
+        let mut schema = ModuleSchema::new("ledger");
+        schema.models = crate::parser::yaml_parser::parse_model_yaml_str(yaml)
+            .unwrap()
+            .into_models()
+            .unwrap();
+        let mut kind = crate::ast::EnumDef::new("AccountKind");
+        for (i, name) in ["asset", "liability"].into_iter().enumerate() {
+            let attributes = if i == 0 { vec![Attribute::new("default")] } else { vec![] };
+            kind.variants.push(crate::ast::EnumVariant { name: name.into(), attributes, ..Default::default() });
+        }
+        schema.enums.push(kind);
+        schema
+    }
+
+    fn wide_account_files() -> std::collections::BTreeMap<String, String> {
+        let output = RustGenerator::new()
+            .generate(&ResolvedSchema { schema: wide_account_schema() })
+            .unwrap();
+        output
+            .files
+            .iter()
+            .map(|(path, text)| (path.to_string_lossy().into_owned(), text.clone()))
+            .collect()
+    }
+
+    /// Every public function that hands back a value carries `#[must_use]`, so a dropped result
+    /// is a compiler warning (clippy's `must_use_candidate` and `return_self_not_must_use`).
+    #[test]
+    fn every_value_returning_public_function_is_must_use() {
+        let files = wide_account_files();
+        for (path, text) in &files {
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let sig = line.trim_start();
+                let returns_value = sig.starts_with("pub fn ")
+                    && sig.contains(" -> ")
+                    && !sig.contains("&mut self")
+                    && !sig.contains("-> Result<");
+                if returns_value {
+                    // `#[must_use]` may be followed by other attributes (an `#[allow]`).
+                    let attributes = lines[..i]
+                        .iter()
+                        .rev()
+                        .take_while(|l| l.trim_start().starts_with("#["));
+                    assert!(
+                        attributes.into_iter().any(|l| l.trim() == "#[must_use]"),
+                        "{path}:{}: `{sig}` needs #[must_use]",
+                        i + 1
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every `#[allow]` the entity layer emits names its reason.
+    #[test]
+    fn every_emitted_allow_carries_a_reason() {
+        for (path, text) in &wide_account_files() {
+            for line in text.lines().filter(|l| l.trim_start().starts_with("#[allow(")) {
+                assert!(line.contains("reason = \""), "{path}: `{line}` has no reason");
+            }
+        }
+    }
+
+    /// A required column past the seventh makes the public `new()` too wide for clippy; the
+    /// signature is public API, so the lint is allowed with a reason, and only then.
+    #[test]
+    fn a_wide_constructor_allows_too_many_arguments_with_a_reason() {
+        let files = wide_account_files();
+        let entity = &files["src/domain/entity/ledger_account.rs"];
+        let at = entity.find("pub fn new(display_name").unwrap();
+        let before = entity[..at].trim_end().lines().last().unwrap();
+        assert!(before.contains("clippy::too_many_arguments"), "{before}");
+        assert!(before.contains("clippy::fn_params_excessive_bools"), "four bool parameters: {before}");
+        assert!(before.contains("reason = \""), "{before}");
+
+        let narrow = generate_entity_file(make_tenant_scoped_model(), "src/domain/entity/sales_invoice.rs");
+        assert!(!narrow.contains("too_many_arguments"), "{narrow}");
+    }
+
+    /// More than three `bool` columns trip `struct_excessive_bools`; the entity allows it with a
+    /// reason, a narrow one does not.
+    #[test]
+    fn an_entity_with_many_flag_columns_allows_excessive_bools_with_a_reason() {
+        let files = wide_account_files();
+        let entity = &files["src/domain/entity/ledger_account.rs"];
+        let at = entity.find("pub struct LedgerAccount {").unwrap();
+        let before = entity[..at].trim_end().lines().last().unwrap();
+        assert!(before.contains("allow(clippy::struct_excessive_bools, reason = "), "{before}");
+        let narrow = generate_entity_file(make_tenant_scoped_model(), "src/domain/entity/sales_invoice.rs");
+        assert!(!narrow.contains("struct_excessive_bools"), "{narrow}");
+    }
+
+    /// The `@default` variant is the derived `Default`: a hand-written impl returning one unit
+    /// variant is clippy's `derivable_impls`. The enum's serde and sqlx names are untouched.
+    #[test]
+    fn an_enum_default_variant_is_derived_not_hand_written() {
+        let files = wide_account_files();
+        let kind = &files["src/domain/entity/account_kind.rs"];
+        assert!(
+            kind.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type, Default)]"),
+            "{kind}"
+        );
+        assert!(kind.contains("    #[default]\n    Asset,\n    Liability,"), "{kind}");
+        assert!(!kind.contains("impl Default"), "{kind}");
+        assert!(kind.contains("#[serde(rename_all = \"snake_case\")]"), "{kind}");
+        assert!(kind.contains("Unknown AccountKind variant: {s}\")"), "format args are inlined: {kind}");
+    }
+
+    /// An enum with no `@default` derives no `Default`.
+    #[test]
+    fn an_enum_without_a_default_variant_derives_no_default() {
+        let mut schema = ModuleSchema::new("ledger");
+        let mut kind = crate::ast::EnumDef::new("Plain");
+        kind.variants.push(crate::ast::EnumVariant { name: "one".into(), ..Default::default() });
+        schema.enums.push(kind);
+        let output = RustGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
+        let plain = &output.files[&PathBuf::from("src/domain/entity/plain.rs")];
+        assert!(!plain.contains("Default"), "{plain}");
+        assert!(!plain.contains("#[default]"), "{plain}");
+    }
+
+    /// `Default::default()` names no type, which `default_trait_access` rejects: the constructor
+    /// and the audit metadata spell the type.
+    #[test]
+    fn defaults_name_their_type() {
+        let yaml = "models:\n  - name: ConsentText\n    collection: consent_texts\n    fields:\n      version_id:\n        type: string\n        attributes: [\"@id\"]\n      body:\n        type: string\n        attributes: [\"@required\"]\n";
+        let mut schema = ModuleSchema::new("consent");
+        schema.models = crate::parser::yaml_parser::parse_model_yaml_str(yaml).unwrap().into_models().unwrap();
+        let output = RustGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
+        let entity = &output.files[&PathBuf::from("src/domain/entity/consent_text.rs")];
+        assert!(entity.contains("version_id: String::default(),"), "{entity}");
+        assert!(!entity.contains("Default::default()"), "{entity}");
+        let index = &output.files[&PathBuf::from("src/domain/entity/mod.rs")];
+        assert!(index.contains("..Self::default()"), "{index}");
+        assert!(!index.contains("Default::default()"), "{index}");
+    }
+
+    /// A generic type needs the qualified spelling to parse in expression position.
+    #[test]
+    fn a_generic_type_default_is_written_qualified() {
+        assert_eq!(default_call("String"), "String::default()");
+        assert_eq!(default_call("std::time::Duration"), "std::time::Duration::default()");
+        assert_eq!(default_call("Vec<u8>"), "<Vec<u8>>::default()");
+    }
+
+    /// A text key is copied out; `to_string()` on a `String` is `implicit_clone`. An entity
+    /// without a timestamp column names the unused parameter `_ts` instead of `let _ = ts;`.
+    #[test]
+    fn persistent_entity_copies_a_text_key_and_names_unused_parameters() {
+        let yaml = "models:\n  - name: ConsentText\n    collection: consent_texts\n    fields:\n      version_id:\n        type: string\n        attributes: [\"@id\"]\n      body:\n        type: string\n        attributes: [\"@required\"]\n";
+        let mut schema = ModuleSchema::new("consent");
+        schema.models = crate::parser::yaml_parser::parse_model_yaml_str(yaml).unwrap().into_models().unwrap();
+        let output = RustGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
+        let entity = &output.files[&PathBuf::from("src/domain/entity/consent_text.rs")];
+        assert!(entity.contains("fn entity_id(&self) -> String {\n        self.version_id.clone()\n    }"), "{entity}");
+        assert!(entity.contains("fn set_created_at(&mut self, _ts: chrono::DateTime<chrono::Utc>) {\n    }"), "{entity}");
+        assert!(!entity.contains("let _ = ts;"), "{entity}");
+        // A Uuid key still goes through `to_string()`.
+        let files = wide_account_files();
+        let account = &files["src/domain/entity/ledger_account.rs"];
+        assert!(account.contains("self.id.to_string()"), "{account}");
+    }
+
+    /// Public functions that return a `Result` document it, for `missing_errors_doc`.
+    #[test]
+    fn a_result_returning_public_function_documents_its_errors() {
+        let files = wide_account_files();
+        let entity = &files["src/domain/entity/ledger_account.rs"];
+        let at = entity.find("pub fn build(self)").unwrap();
+        let doc: String = entity[..at].trim_end().lines().rev().take_while(|l| l.trim_start().starts_with("///")).collect::<Vec<_>>().join("\n");
+        assert!(doc.contains("# Errors"), "{doc}");
+    }
+
+    /// Names in the emitted doc comments are in backticks, or `doc_markdown` flags each.
+    #[test]
+    fn identifiers_in_emitted_docs_are_in_backticks() {
+        let files = wide_account_files();
+        let entity = &files["src/domain/entity/ledger_account.rs"];
+        for expect in [
+            "/// Strongly-typed ID for `LedgerAccount`",
+            "/// Create a builder for `LedgerAccount`",
+            "/// Create a new `LedgerAccount` with required fields",
+            "/// Builder for the `LedgerAccount` entity",
+            "/// Set the `display_name` field (required)",
+            "/// Set the `note` field (optional)",
+            "/// Build the `LedgerAccount` entity",
+        ] {
+            assert!(entity.contains(expect), "missing `{expect}` in:\n{entity}");
+        }
+    }
+
+    /// `apply_patch` with one patchable column is not a one-arm `match` (clippy's
+    /// `single_match`); with several it keeps the `match`.
+    #[test]
+    fn apply_patch_with_one_column_is_not_a_single_arm_match() {
+        let one = generate_entity_file(
+            {
+                let mut model = Model::new("Label");
+                model.fields = vec![
+                    Field { name: "id".into(), type_ref: TypeRef::Primitive(PrimitiveType::Uuid), attributes: vec![Attribute::new("id")], ..Default::default() },
+                    Field { name: "name".into(), type_ref: TypeRef::Primitive(PrimitiveType::String), ..Default::default() },
+                ];
+                model
+            },
+            "src/domain/entity/label.rs",
+        );
+        let patch = &one[one.find("pub fn apply_patch").unwrap()..];
+        let patch = &patch[..patch.find("\n    }").unwrap()];
+        assert!(!patch.contains("match key"), "{patch}");
+        assert!(patch.contains("if key != \"name\" {\n                continue; // ignore unknown fields\n            }"), "{patch}");
+        assert!(patch.contains("self.name = v;"), "{patch}");
+
+        let files = wide_account_files();
+        let many = &files["src/domain/entity/ledger_account.rs"];
+        assert!(many.contains("match key.as_str() {"), "{many}");
+    }
+
+    /// When the only patchable column is the machine's own, `apply_patch` has nothing to apply
+    /// and says so, with a reason on the allowed lint.
+    #[test]
+    fn apply_patch_with_only_the_machine_field_is_empty() {
+        let mut schema = make_schema_with_state_machine();
+        schema.schema.models[0].fields.retain(|f| f.name != "amount");
+        let output = RustGenerator::new().generate(&schema).unwrap();
+        let payment = &output.files[&PathBuf::from("src/domain/entity/payment.rs")];
+        let patch = &payment[payment.find("pub fn apply_patch").unwrap() - 160..];
+        let patch = &patch[..patch.find("\n    }").unwrap()];
+        assert!(patch.contains("allow(clippy::unused_self, reason = "), "{patch}");
+        assert!(patch.contains("_fields: std::collections::HashMap"), "{patch}");
+        assert!(!patch.contains("match key"), "{patch}");
+    }
+
+    /// A constructor with eight columns but no `bool` allows only the argument count, and a
+    /// narrow one allows nothing.
+    #[test]
+    fn the_constructor_allow_names_only_the_lints_that_fire() {
+        let mut model = Model::new("Wide");
+        model.fields = vec![Field { name: "id".into(), type_ref: TypeRef::Primitive(PrimitiveType::Uuid), attributes: vec![Attribute::new("id")], ..Default::default() }];
+        for i in 0..8 {
+            model.fields.push(Field { name: format!("col_{i}"), type_ref: TypeRef::Primitive(PrimitiveType::String), ..Default::default() });
+        }
+        let file = generate_entity_file(model, "src/domain/entity/wide.rs");
+        let at = file.find("pub fn new(col_0").unwrap();
+        let before = file[..at].trim_end().lines().last().unwrap();
+        assert!(before.contains("clippy::too_many_arguments"), "{before}");
+        assert!(!before.contains("fn_params_excessive_bools"), "{before}");
+    }
+
+    /// Relations to models with the same secrets share one arm: separate arms with one body
+    /// are clippy's `match_same_arms`.
+    #[test]
+    fn relations_with_the_same_secrets_share_one_match_arm() {
+        let field = |name: &str, attributes: Vec<Attribute>| Field {
+            name: name.to_string(),
+            type_ref: TypeRef::Primitive(PrimitiveType::String),
+            attributes,
+            ..Default::default()
+        };
+        let id = || Field { name: "id".to_string(), type_ref: TypeRef::Primitive(PrimitiveType::Uuid), attributes: vec![Attribute::new("id")], ..Default::default() };
+        let mut user = Model::new("User");
+        user.fields = vec![id(), field("password_hash", vec![Attribute::new("hashed")])];
+        let mut audit = Model::new("AuditEntry");
+        audit.fields = vec![id(), field("actor_id", vec![]), field("subject_id", vec![])];
+        for (name, fk) in [("actor", "actor_id"), ("subject", "subject_id")] {
+            audit.relations.push(crate::ast::Relation {
+                name: name.to_string(),
+                target: TypeRef::Custom("User".to_string()),
+                relation_type: crate::ast::model::RelationType::One,
+                attributes: vec![Attribute::new("foreign_key").with_arg(AttributeValue::Ident(fk.to_string()))],
+                ..Default::default()
+            });
+        }
+        let mut schema = ModuleSchema::new("test");
+        schema.models = vec![user, audit];
+        let output = RustGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
+        let audit = &output.files[&PathBuf::from("src/domain/entity/audit_entry.rs")];
+        assert!(audit.contains("\"actor\" | \"subject\" => &[\"passwordHash\"],"), "{audit}");
+        assert_eq!(audit.matches("&[\"passwordHash\"],").count(), 1, "{audit}");
+    }
+
+    /// The state machine's write-back parses the field's enum, whose error is already the
+    /// machine's `String`: no `to_string()` on a `String` (clippy's `implicit_clone`). A field
+    /// that is not a schema enum keeps the conversion.
+    #[test]
+    fn the_state_write_back_takes_an_enum_parse_error_as_is() {
+        let mut schema = make_schema_with_state_machine();
+        schema.schema.enums.push(crate::ast::EnumDef::new("PaymentStatus"));
+        let output = RustGenerator::new().generate(&schema).unwrap();
+        let payment = &output.files[&PathBuf::from("src/domain/entity/payment.rs")];
+        assert!(payment.contains(".map_err(StateMachineError::InvalidState)?;"), "{payment}");
+        assert!(!payment.contains("|e| StateMachineError"), "{payment}");
+
+        let output = RustGenerator::new().generate(&make_schema_with_state_machine()).unwrap();
+        let payment = &output.files[&PathBuf::from("src/domain/entity/payment.rs")];
+        assert!(payment.contains(".map_err(|e| StateMachineError::InvalidState(e.to_string()))?;"), "{payment}");
+    }
+
+    /// A patch table past the function-length limit allows `too_many_lines` with a reason.
+    #[test]
+    fn a_long_patch_table_allows_too_many_lines_with_a_reason() {
+        let mut model = Model::new("Big");
+        model.fields = vec![Field { name: "id".into(), type_ref: TypeRef::Primitive(PrimitiveType::Uuid), attributes: vec![Attribute::new("id")], ..Default::default() }];
+        for i in 0..=MAX_PATCH_ARMS {
+            model.fields.push(Field { name: format!("col_{i}"), type_ref: TypeRef::Primitive(PrimitiveType::String), attributes: vec![Attribute::new("optional")], ..Default::default() });
+        }
+        let big = generate_entity_file(model, "src/domain/entity/big.rs");
+        let at = big.find("pub fn apply_patch").unwrap();
+        assert!(big[..at].trim_end().ends_with("#[allow(clippy::too_many_lines, reason = \"one match arm per patchable column\")]"), "{big}");
+        let files = wide_account_files();
+        assert!(!files["src/domain/entity/ledger_account.rs"].contains("too_many_lines"));
+    }
+
+    /// An empty-string or empty-list `@default` builds with `unwrap_or_default()`; the longhand
+    /// `unwrap_or("".to_string())` is clippy's `manual_string_new` and `unwrap_or_default`.
+    #[test]
+    fn an_empty_literal_default_builds_with_unwrap_or_default() {
+        let mut model = Model::new("Scope");
+        model.fields = vec![
+            Field { name: "id".into(), type_ref: TypeRef::Primitive(PrimitiveType::Uuid), attributes: vec![Attribute::new("id")], ..Default::default() },
+            Field {
+                name: "scopes".into(),
+                type_ref: TypeRef::Primitive(PrimitiveType::String),
+                attributes: vec![Attribute::new("default").with_arg(AttributeValue::String(String::new()))],
+                ..Default::default()
+            },
+            Field {
+                name: "label".into(),
+                type_ref: TypeRef::Primitive(PrimitiveType::String),
+                attributes: vec![Attribute::new("default").with_arg(AttributeValue::String("none".into()))],
+                ..Default::default()
+            },
+        ];
+        let file = generate_entity_file(model, "src/domain/entity/scope.rs");
+        assert!(file.contains("scopes: self.scopes.unwrap_or_default(),"), "{file}");
+        assert!(file.contains("/// Set the `scopes` field (default: `String::new()`)"), "{file}");
+        assert!(file.contains("label: self.label.unwrap_or(\"none\".to_string()),"), "{file}");
     }
 }

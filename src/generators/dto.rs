@@ -12,7 +12,8 @@
 use super::{
     build_generated_path, build_subdirectory_mod, GenerateError, GeneratedOutput, Generator,
 };
-use crate::ast::{Field, Model, PrimitiveType, TypeRef};
+use super::rust::{default_call, push_line, MAX_CLIPPY_BOOLS};
+use crate::ast::{EnumDef, Field, Model, PrimitiveType, TypeRef};
 use crate::resolver::ResolvedSchema;
 use crate::utils::{escape_rust_keyword, to_pascal_case, to_snake_case};
 use std::fmt::Write;
@@ -42,7 +43,7 @@ impl DtoGenerator {
         let mut output = String::new();
 
         // File header
-        writeln!(output, "//! {} DTOs (Data Transfer Objects)", model.name).unwrap();
+        push_line(&mut output, format_args!("//! `{}` DTOs (Data Transfer Objects)", model.name));
         writeln!(output, "//!").unwrap();
         writeln!(
             output,
@@ -57,7 +58,7 @@ impl DtoGenerator {
         .unwrap();
         writeln!(
             output,
-            "//! representations, with OpenAPI documentation support."
+            "//! representations, with `OpenAPI` documentation support."
         )
         .unwrap();
         writeln!(output).unwrap();
@@ -80,12 +81,21 @@ impl DtoGenerator {
         self.write_list_response_dto(&mut output, model)?;
 
         // Generate conversion traits
-        self.write_conversions(&mut output, model, born)?;
+        self.write_conversions(&mut output, model, born, enums)?;
 
         // Custom DTO section
         self.write_custom_section(&mut output, model)?;
 
         Ok(output)
+    }
+
+    /// Allow `struct_excessive_bools` on a DTO that mirrors more than three `bool` columns: the
+    /// wire format is fixed by the schema, so the flags cannot be folded into an enum.
+    fn write_bools_allow(output: &mut String, field_types: impl Iterator<Item = String>) {
+        let bools = field_types.filter(|t| t == "bool").count();
+        if bools > MAX_CLIPPY_BOOLS {
+            output.push_str("#[allow(clippy::struct_excessive_bools, reason = \"the wire format mirrors the schema's flag columns\")]\n");
+        }
     }
 
     fn write_imports(&self, output: &mut String, model: &Model) -> Result<(), GenerateError> {
@@ -123,7 +133,6 @@ impl DtoGenerator {
         writeln!(output).unwrap();
 
         // OpenAPI support (feature-gated)
-        writeln!(output, "#[cfg(feature = \"openapi\")]").unwrap();
         writeln!(output, "#[cfg(feature = \"openapi\")]").unwrap();
         writeln!(output, "use utoipa::ToSchema;").unwrap();
         writeln!(output).unwrap();
@@ -190,12 +199,12 @@ impl DtoGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// Request DTO for creating a new {}", model.name).unwrap();
+        push_line(output, format_args!("/// Request DTO for creating a new `{}`", model.name));
         writeln!(output, "///").unwrap();
         writeln!(output, "/// Used in POST requests to create new entities.").unwrap();
         writeln!(
             output,
-            "/// Excludes auto-generated fields (id, created_at, updated_at, deleted_at)."
+            "/// Excludes auto-generated fields (`id`, `created_at`, `updated_at`, `deleted_at`)."
         )
         .unwrap();
 
@@ -207,6 +216,14 @@ impl DtoGenerator {
         )
         .unwrap();
         writeln!(output, "#[serde(rename_all = \"camelCase\")]").unwrap();
+        Self::write_bools_allow(
+            output,
+            model
+                .fields
+                .iter()
+                .filter(|f| !excluded_from_create(f, born))
+                .map(|f| self.field_to_dto_type(f)),
+        );
         writeln!(output, "pub struct Create{}Dto {{", model.name).unwrap();
 
         // A field a create may leave out starts at its literal default, as its column does.
@@ -265,7 +282,7 @@ impl DtoGenerator {
 
         writeln!(
             output,
-            "/// Request DTO for full update of a {}",
+            "/// Request DTO for full update of a `{}`",
             model.name
         )
         .unwrap();
@@ -288,6 +305,14 @@ impl DtoGenerator {
         )
         .unwrap();
         writeln!(output, "#[serde(rename_all = \"camelCase\")]").unwrap();
+        Self::write_bools_allow(
+            output,
+            model
+                .fields
+                .iter()
+                .filter(|f| !excluded_from_update(f))
+                .map(|f| self.field_to_dto_type(f)),
+        );
         writeln!(output, "pub struct Update{}Dto {{", model.name).unwrap();
 
         for field in &model.fields {
@@ -329,7 +354,7 @@ impl DtoGenerator {
 
         writeln!(
             output,
-            "/// Request DTO for partial update of a {}",
+            "/// Request DTO for partial update of a `{}`",
             model.name
         )
         .unwrap();
@@ -380,6 +405,7 @@ impl DtoGenerator {
         // Add merge helper
         writeln!(output, "impl Patch{}Dto {{", model.name).unwrap();
         writeln!(output, "    /// Check if any field is set").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn has_changes(&self) -> bool {{").unwrap();
         let field_checks: Vec<String> = model
             .fields
@@ -417,7 +443,7 @@ impl DtoGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "/// Response DTO for {} entity", model.name).unwrap();
+        push_line(output, format_args!("/// Response DTO for the `{}` entity", model.name));
         writeln!(output, "///").unwrap();
         writeln!(output, "/// Used in API responses for single entity.").unwrap();
         writeln!(output, "/// Includes all fields including metadata.").unwrap();
@@ -429,6 +455,10 @@ impl DtoGenerator {
         )
         .unwrap();
         writeln!(output, "#[serde(rename_all = \"camelCase\")]").unwrap();
+        Self::write_bools_allow(
+            output,
+            model.fields.iter().map(|f| self.field_to_response_type(f)),
+        );
         writeln!(output, "pub struct {}ResponseDto {{", model.name).unwrap();
 
         for field in &model.fields {
@@ -470,7 +500,7 @@ impl DtoGenerator {
 
         writeln!(
             output,
-            "/// Paginated list response for {} entities",
+            "/// Paginated list response for `{}` entities",
             model.name
         )
         .unwrap();
@@ -509,11 +539,14 @@ impl DtoGenerator {
             "    /// Create a new list response from items and pagination info"
         )
         .unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn new(items: Vec<{}ResponseDto>, total: u64, page: u32, per_page: u32) -> Self {{", model.name).unwrap();
         writeln!(output, "        let total_pages = if per_page > 0 {{").unwrap();
+        // Integer ceiling division; a page count beyond `u32` saturates, as the float
+        // conversion this replaces did.
         writeln!(
             output,
-            "            ((total as f64) / (per_page as f64)).ceil() as u32"
+            "            u32::try_from(total.div_ceil(u64::from(per_page))).unwrap_or(u32::MAX)"
         )
         .unwrap();
         writeln!(output, "        }} else {{").unwrap();
@@ -565,7 +598,7 @@ impl DtoGenerator {
         Ok(())
     }
 
-    fn write_conversions(&self, output: &mut String, model: &Model, born: &std::collections::HashMap<String, String>) -> Result<(), GenerateError> {
+    fn write_conversions(&self, output: &mut String, model: &Model, born: &std::collections::HashMap<String, String>, enums: &[EnumDef]) -> Result<(), GenerateError> {
         writeln!(
             output,
             "// ============================================================================="
@@ -716,7 +749,8 @@ impl DtoGenerator {
                     )
                     .unwrap();
                 } else {
-                    writeln!(output, "            {}: Default::default(),", field_name).unwrap();
+                    let default = default_call(&self.field_to_dto_type(field));
+                    push_line(output, format_args!("            {field_name}: {default},"));
                 }
             } else if let Some(value) = born.get(&field.name) {
                 // Set only by the entity's own operations: every record starts here.
@@ -726,7 +760,8 @@ impl DtoGenerator {
                 // @exclude_from_dto fields are absent from the Create DTO — default them
                 // (the field's type must implement Default, or carry @default at the DB layer).
                 let field_name = escape_rust_keyword(&field.name);
-                writeln!(output, "            {}: Default::default(),", field_name).unwrap();
+                let default = default_call(&self.field_to_dto_type(field));
+                push_line(output, format_args!("            {field_name}: {default},"));
             } else {
                 let field_name = escape_rust_keyword(&field.name);
                 writeln!(output, "            {}: dto.{},", field_name, field_name).unwrap();
@@ -748,12 +783,13 @@ impl DtoGenerator {
         writeln!(output, "        Self {{").unwrap();
         for field in &model.fields {
             let field_name = escape_rust_keyword(&field.name);
-            writeln!(
-                output,
-                "            {}: entity.{}.clone(),",
-                field_name, field_name
-            )
-            .unwrap();
+            // A `Copy` field is read out of the borrow; only the others are cloned.
+            let copy = if is_copy_value(&self.field_to_response_type(field), enums) {
+                ""
+            } else {
+                ".clone()"
+            };
+            push_line(output, format_args!("            {field_name}: entity.{field_name}{copy},"));
         }
         writeln!(output, "        }}").unwrap();
         writeln!(output, "    }}").unwrap();
@@ -1043,7 +1079,7 @@ impl DtoGenerator {
             "//! This module provides DTOs for the presentation layer,"
         )
         .unwrap();
-        writeln!(output, "//! with OpenAPI schema support.").unwrap();
+        output.push_str("//! with `OpenAPI` schema support.\n");
         writeln!(output).unwrap();
 
         // Module declarations
@@ -1081,7 +1117,6 @@ impl DtoGenerator {
         writeln!(output, "use serde::Serialize;").unwrap();
         writeln!(output).unwrap();
         writeln!(output, "#[cfg(feature = \"openapi\")]").unwrap();
-        writeln!(output, "#[cfg(feature = \"openapi\")]").unwrap();
         writeln!(output, "use utoipa::ToSchema;").unwrap();
         writeln!(output).unwrap();
 
@@ -1115,6 +1150,10 @@ impl DtoGenerator {
         writeln!(output).unwrap();
         writeln!(output, "/// Reads a PATCH field that is present, `null` included, as `Some(..)`, so a nullable column").unwrap();
         writeln!(output, "/// can be cleared; with `#[serde(default)]` an absent field stays `None`.").unwrap();
+        output.push_str("///\n");
+        output.push_str("/// # Errors\n");
+        output.push_str("///\n");
+        output.push_str("/// Returns the deserializer's error when a present value does not parse as `T`.\n");
         writeln!(output, "pub fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>").unwrap();
         writeln!(output, "where").unwrap();
         writeln!(output, "    T: serde::Deserialize<'de>,").unwrap();
@@ -1168,6 +1207,7 @@ impl DtoGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "impl<T> ApiResponse<T> {{").unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(output, "    pub fn ok(data: T) -> Self {{").unwrap();
         writeln!(
             output,
@@ -1176,6 +1216,7 @@ impl DtoGenerator {
         .unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
+        output.push_str("    #[must_use]\n");
         writeln!(
             output,
             "    pub fn err(code: impl Into<String>, message: impl Into<String>) -> Self {{"
@@ -1285,14 +1326,42 @@ fn is_copy_type(rust_type: &str) -> bool {
     )
 }
 
+/// Whether a value of the generated Rust type `rust_type` is `Copy`: a primitive, an id, a
+/// date or a decimal, an enum of the module (every generated enum derives `Copy`), or an
+/// `Option` of one of those. Anything else is read out of a borrow with `.clone()`.
+fn is_copy_value(rust_type: &str, enums: &[EnumDef]) -> bool {
+    if let Some(inner) = rust_type
+        .strip_prefix("Option<")
+        .and_then(|t| t.strip_suffix('>'))
+    {
+        return is_copy_value(inner, enums);
+    }
+    is_copy_type(rust_type)
+        || matches!(
+            rust_type,
+            "Decimal"
+                | "NaiveDate"
+                | "NaiveTime"
+                | "NaiveDateTime"
+                | "Duration"
+                | "DateTime<Utc>"
+                | "char"
+                | "usize"
+                | "isize"
+                | "u128"
+                | "i128"
+        )
+        || enums.iter().any(|e| to_pascal_case(&e.name) == rust_type)
+}
+
 /// The value a Create conversion gives a server-filled `id` field of `rust_type`: a fresh
 /// Uuid in the shape the field declares, or the type's default for any other key type.
-fn new_key_value(rust_type: &str) -> &'static str {
+fn new_key_value(rust_type: &str) -> String {
     match rust_type {
-        "Uuid" => "Uuid::new_v4()",
-        "Option<Uuid>" => "Some(Uuid::new_v4())",
-        "String" => "Uuid::new_v4().to_string()",
-        _ => "Default::default()",
+        "Uuid" => "Uuid::new_v4()".to_string(),
+        "Option<Uuid>" => "Some(Uuid::new_v4())".to_string(),
+        "String" => "Uuid::new_v4().to_string()".to_string(),
+        other => default_call(other),
     }
 }
 
@@ -1840,7 +1909,7 @@ mod tests {
         );
         // The Create DTO -> Entity conversion must default the excluded field, not read it from the DTO.
         assert!(
-            dto_file.contains("status: Default::default()"),
+            dto_file.contains("status: String::default()"),
             "Create conversion must default the @exclude_from_dto field"
         );
         assert!(
@@ -1968,5 +2037,140 @@ mod tests {
             index.contains("user_"),
             "the other models keep their lines: {index}"
         );
+    }
+
+    // ── Lint-clean output ─────────────────────────────────────────────────────
+
+    const FLAGGED_YAML: &str = "models:\n  - name: LedgerAccount\n    collection: ledger_accounts\n    fields:\n      id:\n        type: uuid\n        attributes: [\"@id\"]\n      display_name:\n        type: string\n      owner_id:\n        type: uuid\n      balance:\n        type: decimal\n      opened_on:\n        type: date?\n      kind:\n        type: AccountKind\n      attempts:\n        type: int\n      meta:\n        type: json\n      tags:\n        type: string[]\n      is_open:\n        type: bool\n      is_frozen:\n        type: bool\n      is_internal:\n        type: bool\n      is_visible:\n        type: bool\n";
+
+    /// A borrowed entity is read into the response DTO: a `Copy` field is copied by the read,
+    /// only a field that owns heap data is cloned (clippy's `clone_on_copy`).
+    #[test]
+    fn a_borrowed_conversion_clones_only_what_is_not_copy() {
+        let dto = dto_for(FLAGGED_YAML, &[("AccountKind", &["asset", "liability"])]);
+        let from = section(&dto, "impl From<&LedgerAccount> for LedgerAccountResponseDto");
+        for copied in [
+            "id: entity.id,",
+            "owner_id: entity.owner_id,",
+            "balance: entity.balance,",
+            "opened_on: entity.opened_on,",
+            "kind: entity.kind,",
+            "attempts: entity.attempts,",
+            "is_open: entity.is_open,",
+        ] {
+            assert!(from.contains(copied), "`{copied}` is Copy: {from}");
+        }
+        for cloned in [
+            "display_name: entity.display_name.clone(),",
+            "meta: entity.meta.clone(),",
+            "tags: entity.tags.clone(),",
+        ] {
+            assert!(from.contains(cloned), "`{cloned}` owns heap data: {from}");
+        }
+        assert!(!from.contains("entity.id.clone()"), "{from}");
+    }
+
+    /// `is_copy_value` knows the module's enums (all derive `Copy`) and looks through `Option`.
+    #[test]
+    fn copy_detection_covers_enums_options_and_value_types() {
+        let mut kind = crate::ast::EnumDef::new("AccountKind");
+        kind.variants.push(crate::ast::EnumVariant { name: "asset".into(), ..Default::default() });
+        let enums = [kind];
+        for yes in ["Uuid", "bool", "i64", "Decimal", "NaiveDate", "DateTime<Utc>", "AccountKind", "Option<Uuid>", "Option<AccountKind>", "Option<DateTime<Utc>>"] {
+            assert!(is_copy_value(yes, &enums), "{yes}");
+        }
+        for no in ["String", "Option<String>", "Vec<u8>", "serde_json::Value", "AuditMetadata", "Option<Vec<String>>", "OtherKind"] {
+            assert!(!is_copy_value(no, &enums), "{no}");
+        }
+    }
+
+    /// The page count is an integer ceiling division that cannot panic on a zero page size, and
+    /// no float cast is left (clippy's four `cast_*` lints).
+    #[test]
+    fn the_page_count_is_integer_arithmetic() {
+        let dto = dto_for(FLAGGED_YAML, &[("AccountKind", &["asset"])]);
+        assert!(dto.contains("let total_pages = if per_page > 0 {\n            u32::try_from(total.div_ceil(u64::from(per_page))).unwrap_or(u32::MAX)\n        } else {\n            0\n        };"), "{dto}");
+        assert!(!dto.contains(" as f64"), "{dto}");
+        assert!(!dto.contains(" as u32"), "{dto}");
+    }
+
+    /// Public functions that return a value are `#[must_use]`.
+    #[test]
+    fn dto_constructors_and_predicates_are_must_use() {
+        let dto = dto_for(FLAGGED_YAML, &[("AccountKind", &["asset"])]);
+        for sig in ["pub fn has_changes(&self) -> bool {", "pub fn new(items: Vec<LedgerAccountResponseDto>, total: u64, page: u32, per_page: u32) -> Self {"] {
+            let at = dto.find(sig).unwrap_or_else(|| panic!("{sig}"));
+            let before = dto[..at].trim_end().lines().last().unwrap();
+            assert_eq!(before.trim(), "#[must_use]", "{sig}");
+        }
+    }
+
+    /// A DTO that mirrors more than three `bool` columns allows `struct_excessive_bools` with a
+    /// reason; a patch holds `Option<bool>` and needs none, and a narrow model gets none.
+    #[test]
+    fn a_dto_with_many_flags_allows_excessive_bools_with_a_reason() {
+        let dto = dto_for(FLAGGED_YAML, &[("AccountKind", &["asset"])]);
+        for name in ["CreateLedgerAccountDto", "UpdateLedgerAccountDto", "LedgerAccountResponseDto"] {
+            let at = dto.find(&format!("pub struct {name} {{")).unwrap();
+            let before = dto[..at].trim_end().lines().last().unwrap();
+            assert!(before.contains("allow(clippy::struct_excessive_bools, reason = \""), "{name}: {before}");
+        }
+        let at = dto.find("pub struct PatchLedgerAccountDto {").unwrap();
+        assert!(!dto[..at].trim_end().lines().last().unwrap().contains("allow"), "a patch holds Option<bool>");
+        let narrow = dto_for("models:\n  - name: Job\n    collection: jobs\n    fields:\n      id:\n        type: uuid\n        attributes: [\"@id\"]\n      title:\n        type: string\n", &[]);
+        assert!(!narrow.contains("struct_excessive_bools"), "{narrow}");
+    }
+
+    /// An omitted server-set field is filled with `Type::default()`, which names the type
+    /// (`default_trait_access`).
+    #[test]
+    fn server_set_defaults_name_their_type() {
+        let yaml = "models:\n  - name: Consent\n    collection: consents\n    fields:\n      id:\n        type: int\n        attributes: [\"@id\"]\n      body:\n        type: string\n";
+        let dto = dto_for(yaml, &[]);
+        assert!(dto.contains("id: i32::default(),"), "{dto}");
+        assert!(!dto.contains("Default::default()"), "{dto}");
+    }
+
+    /// Doc comments name types and fields in backticks; `OpenAPI` is not a doc-valid word.
+    #[test]
+    fn identifiers_in_dto_docs_are_in_backticks() {
+        let dto = dto_for(FLAGGED_YAML, &[("AccountKind", &["asset"])]);
+        for expect in [
+            "//! `LedgerAccount` DTOs (Data Transfer Objects)",
+            "with `OpenAPI` documentation support.",
+            "/// Request DTO for creating a new `LedgerAccount`",
+            "/// Excludes auto-generated fields (`id`, `created_at`, `updated_at`, `deleted_at`).",
+            "/// Request DTO for full update of a `LedgerAccount`",
+            "/// Request DTO for partial update of a `LedgerAccount`",
+            "/// Response DTO for the `LedgerAccount` entity",
+            "/// Paginated list response for `LedgerAccount` entities",
+        ] {
+            assert!(dto.contains(expect), "missing `{expect}` in:\n{dto}");
+        }
+        let schema = ModuleSchema::new("x");
+        let mut schema = ResolvedSchema { schema };
+        schema.schema.models.push(Model::new("A"));
+        let out = DtoGenerator::new().generate(&schema).unwrap();
+        let index = &out.files[&std::path::PathBuf::from("src/presentation/dto/mod.rs")];
+        assert!(index.contains("//! with `OpenAPI` schema support."), "{index}");
+    }
+
+    /// The index module's shared helpers are lint-clean: the fallible `double_option` documents
+    /// its errors, the `ApiResponse` constructors are `#[must_use]`, and the feature gate on the
+    /// `ToSchema` import is written once.
+    #[test]
+    fn the_index_module_helpers_are_lint_clean() {
+        let mut schema = ResolvedSchema { schema: ModuleSchema::new("x") };
+        schema.schema.models.push(Model::new("A"));
+        let out = DtoGenerator::new().generate(&schema).unwrap();
+        let index = &out.files[&std::path::PathBuf::from("src/presentation/dto/mod.rs")];
+        let at = index.find("pub fn double_option").unwrap();
+        assert!(index[..at].trim_end().ends_with("Returns the deserializer's error when a present value does not parse as `T`."), "{index}");
+        assert!(index[..at].contains("/// # Errors"), "{index}");
+        for sig in ["pub fn ok(data: T) -> Self {", "pub fn err(code: impl Into<String>"] {
+            let at = index.find(sig).unwrap();
+            assert!(index[..at].trim_end().ends_with("#[must_use]"), "{sig}");
+        }
+        assert!(!index.contains("#[cfg(feature = \"openapi\")]\n#[cfg(feature = \"openapi\")]"), "{index}");
     }
 }
