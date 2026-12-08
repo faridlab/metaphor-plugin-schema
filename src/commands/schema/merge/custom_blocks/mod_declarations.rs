@@ -21,17 +21,26 @@ struct Declaration {
     start: usize,
     /// Index one past its last line.
     end: usize,
-    /// Identity used to spot a duplicate: `mod <name>` for a module (any
-    /// visibility declares the same module), and the whitespace-free path
-    /// for an import, without visibility or trailing comment.
-    key: String,
+    /// Identities used to spot a duplicate: `mod <name>;` for a module (any
+    /// visibility declares the same module), and `use <path>;` for each path
+    /// an import brings in, so `use a::{B, C};` has the two keys `use a::B;`
+    /// and `use a::C;` and is covered by two single-path lines, and the
+    /// reverse. Visibility and trailing comments are not part of a key.
+    keys: Vec<String>,
+    /// The visibility the declaration was written with (`pub `, `pub(crate) `
+    /// or empty), to rebuild an import of only some of its paths.
+    visibility: String,
 }
 
 /// The lines of `existing` to carry into the regenerated `mod.rs`: each
-/// top-level `mod` / `use` declaration outside every CUSTOM region whose key
-/// neither `generated` nor a CUSTOM region of `existing` already declares,
-/// with its attached `#[...]` attribute and `///` doc lines, verbatim and in
-/// file order.
+/// top-level `mod` / `use` declaration outside every CUSTOM region that
+/// declares something neither `generated` nor a CUSTOM region of `existing`
+/// already declares, with its attached `#[...]` attribute and `///` doc
+/// lines, in file order. A declaration is carried verbatim when none of it is
+/// declared elsewhere; an import of which only some paths are (an old
+/// generated `pub use a::{B, C};` the generator now writes as `pub use a::B;`
+/// beside a hand-added `C`) is rewritten to import only the rest, since
+/// carrying it whole would import the others twice.
 pub(super) fn carried_declarations(existing: &str, generated: &str) -> Vec<String> {
     let existing_lines: Vec<&str> = existing.lines().collect();
     let protected = protected_line_mask(&existing_lines);
@@ -39,7 +48,7 @@ pub(super) fn carried_declarations(existing: &str, generated: &str) -> Vec<Strin
 
     let mut declared: HashSet<String> = declarations(&generated_lines)
         .into_iter()
-        .map(|d| d.key)
+        .flat_map(|d| d.keys)
         .collect();
     let existing_decls = declarations(&existing_lines);
     let is_protected = |d: &Declaration| {
@@ -51,20 +60,48 @@ pub(super) fn carried_declarations(existing: &str, generated: &str) -> Vec<Strin
         existing_decls
             .iter()
             .filter(|d| is_protected(d))
-            .map(|d| d.key.clone()),
+            .flat_map(|d| d.keys.iter().cloned()),
     );
 
     let mut carried = Vec::new();
     for decl in existing_decls {
-        if is_protected(&decl) || !declared.insert(decl.key) {
+        if is_protected(&decl) {
+            continue;
+        }
+        let total = decl.keys.len();
+        let fresh: Vec<String> = decl
+            .keys
+            .into_iter()
+            .filter(|k| declared.insert(k.clone()))
+            .collect();
+        if fresh.is_empty() {
             continue;
         }
         let first = attached_prefix_start(&existing_lines, &protected, decl.start);
-        if let Some(span) = existing_lines.get(first..decl.end) {
-            carried.extend(span.iter().map(|l| (*l).to_string()));
+        if fresh.len() == total {
+            if let Some(span) = existing_lines.get(first..decl.end) {
+                carried.extend(span.iter().map(|l| (*l).to_string()));
+            }
+        } else {
+            if let Some(prefix) = existing_lines.get(first..decl.start) {
+                carried.extend(prefix.iter().map(|l| (*l).to_string()));
+            }
+            carried.push(import_of(&decl.visibility, &fresh));
         }
     }
     carried
+}
+
+/// One `use` line importing exactly the paths of `keys` (each `use <path>;`).
+fn import_of(visibility: &str, keys: &[String]) -> String {
+    let paths: Vec<&str> = keys
+        .iter()
+        .filter_map(|k| k.strip_prefix("use ").and_then(|k| k.strip_suffix(';')))
+        .collect();
+    match paths.as_slice() {
+        [one] => format!("{visibility}use {one};"),
+        many => format!("{visibility}use {{{}}};", many.join(", ")),
+    }
 }
 
 /// Insert `carried` lines into `merged`: before the END marker of the
@@ -113,6 +150,7 @@ fn declarations(lines: &[&str]) -> Vec<Declaration> {
             i += 1;
             continue;
         };
+        let mut text = strip_line_comment(line).trim().to_string();
         let mut end = i + 1;
         // Multi-line import: gather lines until the closing `;`, stopping at
         // a CUSTOM marker so a declaration never straddles a region.
@@ -120,13 +158,34 @@ fn declarations(lines: &[&str]) -> Vec<Declaration> {
             match lines.get(end) {
                 Some(next) if !is_custom_start_marker(next) && !is_custom_end_marker(next) => {
                     key.push_str(&compact(strip_line_comment(next)));
+                    text.push(' ');
+                    text.push_str(strip_line_comment(next).trim());
                     end += 1;
                 }
                 _ => break,
             }
         }
         if key.ends_with(';') {
-            out.push(Declaration { start: i, end, key });
+            let code = strip_visibility(&text);
+            let visibility = match text.get(..text.len() - code.len()).map(str::trim_end) {
+                Some(v) if !v.is_empty() => format!("{v} "),
+                _ => String::new(),
+            };
+            let keys = match code.strip_prefix("use ") {
+                Some(tree) => {
+                    let tree = normalize_use_tree(tree.trim_end().trim_end_matches(';'));
+                    let mut paths = Vec::new();
+                    expand_use_tree("", &tree, &mut paths);
+                    paths.into_iter().map(|p| format!("use {p};")).collect()
+                }
+                None => vec![key],
+            };
+            out.push(Declaration {
+                start: i,
+                end,
+                keys,
+                visibility,
+            });
             i = end;
         } else {
             i += 1;
@@ -162,6 +221,62 @@ fn strip_visibility(code: &str) -> &str {
             .map_or(code, |(_, after)| after.trim_start());
     }
     code.strip_prefix("pub ").map_or(code, str::trim_start)
+}
+
+/// `tree` with its whitespace collapsed: none around `::`, braces and commas,
+/// one space elsewhere (`A as B` keeps its spaces).
+fn normalize_use_tree(tree: &str) -> String {
+    let collapsed = tree.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(collapsed.len());
+    let mut chars = collapsed.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ' ' {
+            let next_tight = chars
+                .peek()
+                .is_some_and(|n| matches!(n, ':' | '{' | '}' | ','));
+            let prev_tight = out.ends_with([':', '{', '}', ',']);
+            if next_tight || prev_tight {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Every path a normalized use tree imports, prefixed with `prefix`:
+/// `a::{b, c::{d, self}}` gives `a::b`, `a::c::d` and `a::c`.
+fn expand_use_tree(prefix: &str, tree: &str, out: &mut Vec<String>) {
+    let Some(open) = tree.find('{').filter(|_| tree.ends_with('}')) else {
+        if !tree.is_empty() {
+            out.push(format!("{prefix}{tree}"));
+        }
+        return;
+    };
+    let head = format!("{prefix}{}", tree.get(..open).unwrap_or_default());
+    let inner = tree.get(open + 1..tree.len() - 1).unwrap_or_default();
+    let mut depth = 0usize;
+    let mut item_start = 0;
+    let mut items = Vec::new();
+    for (idx, c) in inner.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(inner.get(item_start..idx).unwrap_or_default());
+                item_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(inner.get(item_start..).unwrap_or_default());
+    for item in items {
+        if item == "self" {
+            out.push(head.trim_end_matches("::").to_string());
+        } else {
+            expand_use_tree(&head, item, out);
+        }
+    }
 }
 
 fn compact(s: &str) -> String {

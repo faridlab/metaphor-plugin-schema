@@ -1018,3 +1018,63 @@ pub mod bank_reconciliation_repository;
         );
     }
 }
+
+/// An old generated `mod.rs` that grouped its re-exports (`pub use a::{B, C};`) is merged with
+/// output that writes one `pub use` per path: the generator owns those paths, so the grouped
+/// line is not carried into the CUSTOM block (it would import each path twice). A hand-added
+/// path inside such a group is still kept.
+#[cfg(test)]
+mod grouped_reexport_carry {
+    use super::*;
+
+    #[test]
+    fn a_grouped_reexport_the_new_output_covers_is_not_carried() {
+        let existing = "\
+pub mod error;
+pub mod order_service;
+
+pub use error::{ServiceError, ServiceResult};
+pub use order_service::{
+    OrderRowRules,
+    OrderService,
+};
+
+// <<< CUSTOM
+// END CUSTOM
+";
+        let generated = "\
+pub mod error;
+pub mod order_service;
+
+pub use error::ServiceError;
+pub use error::ServiceResult;
+pub use order_service::OrderRowRules;
+pub use order_service::OrderService;
+
+// <<< CUSTOM
+// END CUSTOM
+";
+        let merged = merge_rust_text(generated, existing, true);
+        assert!(merged.carried.is_empty(), "carried: {:?}", merged.carried);
+        assert_eq!(merged.content, generated);
+    }
+
+    #[test]
+    fn a_hand_path_inside_a_covered_group_is_kept_alone() {
+        let existing = "\
+pub mod error;
+pub use error::{ServiceError, ServiceResult, error_code};
+pub use crate::shared::Money as Amount;
+";
+        let generated = "\
+pub mod error;
+pub use error::ServiceError;
+pub use error::ServiceResult;
+";
+        let merged = merge_rust_text(generated, existing, true);
+        assert_eq!(
+            merged.carried,
+            ["pub use error::error_code;", "pub use crate::shared::Money as Amount;"]
+        );
+    }
+}
