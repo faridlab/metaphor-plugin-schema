@@ -16,6 +16,13 @@
 //! 4. **Strategy routing** — route to [`super::super::merge`] when the path
 //!    is a YAML config, a seed file, a `seed_order.yml`, or any `.rs`
 //!    file; otherwise write the generated content as-is.
+//! 5. **Formatting** — every `.rs` file is written rustfmt-clean
+//!    ([`RustFormatter`]): the generated text is formatted BEFORE the merge,
+//!    and so is the file on disk it merges with, so the merge pairs CUSTOM
+//!    slots and compares lines between two texts in the same layout. When the
+//!    merge changed the text (hand code carried in), the merged result is
+//!    formatted once more. A formatting that would move code across a CUSTOM
+//!    marker is refused and the text is written as merged.
 //!
 //! Returns a [`WriteStats`] summary the caller uses to print the run
 //! result and to decide whether to run post-generation validation.
@@ -31,9 +38,10 @@ use walkdir::WalkDir;
 use crate::generators::GeneratedOutput;
 
 use super::super::merge::{
-    detect_unprotected_custom_code, drop_duplicate_mod_declarations, merge_rust_file,
-    merge_seed_file, merge_seed_order, merge_yaml_config,
+    drop_duplicate_mod_declarations, merge_rust_text, merge_seed_file, merge_seed_order,
+    merge_yaml_config, unprotected_lines, RustMerge,
 };
+use super::super::rustfmt::RustFormatter;
 
 /// Counters reported after the write loop completes.
 pub(super) struct WriteStats {
@@ -44,6 +52,9 @@ pub(super) struct WriteStats {
     pub orphans: usize,
     /// Retired generated files removed this run (see [`is_retired_generated`]).
     pub retired: usize,
+    /// `.rs` files written without formatting: rustfmt is missing, refused the text, or would
+    /// have moved code across a CUSTOM marker.
+    pub unformatted: usize,
 }
 
 pub(super) fn write_generated_files(
@@ -77,7 +88,16 @@ pub(super) fn write_generated_files(
         user_owned_skipped: 0,
         orphans: 0,
         retired: 0,
+        unformatted: 0,
     };
+
+    let formatter = RustFormatter::for_root(output_dir);
+    if !dry_run && !formatter.is_available() {
+        println!(
+            "  {} rustfmt is not available here: generated Rust is written unformatted; install it (rustup component add rustfmt) and run `metaphor schema fmt`",
+            "⚠".yellow()
+        );
+    }
 
     for (path, content) in &generated.files {
         let full_path = output_dir.join(path);
@@ -148,10 +168,30 @@ pub(super) fn write_generated_files(
             // that file is written whole: there is nothing to merge back (ADR-0031). Its YAML
             // config and seed files still merge as before.
             let is_rs = full_path.extension().and_then(|s| s.to_str()) == Some("rs");
-            let final_content = if !merge_custom && is_rs {
-                content.clone()
+            let final_content = if is_rs {
+                let mut fmt = FormatPass {
+                    formatter: &formatter,
+                    pb: &pb,
+                    path: &full_path,
+                    unformatted: false,
+                };
+                let generated_text = fmt.format(content);
+                let written = if merge_custom {
+                    let merged = merge_rust(&full_path, &generated_text, &fmt, &mut stats.custom_warnings)?;
+                    if merged == generated_text {
+                        merged
+                    } else {
+                        fmt.format(&merged)
+                    }
+                } else {
+                    generated_text
+                };
+                if fmt.unformatted {
+                    stats.unformatted += 1;
+                }
+                written
             } else {
-                route_merge(&full_path, content, &pb, &mut stats.custom_warnings)?
+                route_merge(&full_path, content, &pb)?
             };
 
             fs::write(&full_path, final_content)
@@ -312,12 +352,7 @@ fn find_orphan_source_files(
 /// Route a generated file's content through the appropriate [`super::super::merge`]
 /// strategy based on its path. Bumps `custom_warnings` when an `.rs` file
 /// has unprotected custom code outside `// <<< CUSTOM` markers.
-fn route_merge(
-    full_path: &Path,
-    content: &str,
-    pb: &ProgressBar,
-    custom_warnings: &mut usize,
-) -> Result<String> {
+fn route_merge(full_path: &Path, content: &str, pb: &ProgressBar) -> Result<String> {
     let path_str = full_path.to_string_lossy();
 
     if path_str.contains("config/application")
@@ -346,55 +381,122 @@ fn route_merge(
         return merge_seed_file(content, full_path);
     }
 
-    if full_path.extension().and_then(|s| s.to_str()) == Some("rs") {
-        let merged = merge_rust_file(content, full_path)?;
-        if !merged.carried.is_empty() {
-            pb.println(format!(
-                "  {} {}: kept {} hand-written line(s) found outside the CUSTOM markers by moving them into its trailing CUSTOM block:",
-                "ℹ".cyan(),
-                full_path.display(),
-                merged.carried.len()
-            ));
-            for line in &merged.carried {
-                pb.println(format!("    {}", line.trim()));
-            }
-        }
-        // Checked against the merged text, so only lines that will really
-        // disappear are reported.
-        let warnings = detect_unprotected_custom_code(&merged.content, full_path);
-        if !warnings.is_empty() {
-            *custom_warnings += warnings.len();
-            pb.println(format!(
-                "  {} {} has {} unprotected custom line(s) that will be lost:",
-                "⚠".yellow(),
-                full_path.display(),
-                warnings.len()
-            ));
-            for (idx, line) in warnings.iter().take(5).enumerate() {
-                pb.println(format!("    {}. {}", idx + 1, line.trim()));
-            }
-            if warnings.len() > 5 {
-                pb.println(format!("    ... and {} more", warnings.len() - 5));
-            }
-            pb.println(format!(
-                "    {} Keep hand-written code between a `// <<< CUSTOM` line and a `// END CUSTOM` line",
-                "Tip:".cyan()
-            ));
-        }
-        let (merged, dropped) = drop_duplicate_mod_declarations(&merged.content);
-        for decl in &dropped {
-            pb.println(format!(
-                "  {} {} declared `{}` twice; kept one copy, the CUSTOM block's when there is one. Declare the file `user_owned` so the index leaves it to you.",
-                "⚠".yellow(),
-                full_path.display(),
-                decl
-            ));
-        }
-        return Ok(merged);
-    }
-
     // Default: write generated content as-is.
     Ok(content.to_string())
+}
+
+/// Formats the texts of one `.rs` file for the write loop and reports each refusal once.
+struct FormatPass<'a> {
+    formatter: &'a RustFormatter,
+    pb: &'a ProgressBar,
+    path: &'a Path,
+    /// Set when any text of this file was left unformatted.
+    unformatted: bool,
+}
+
+impl FormatPass<'_> {
+    /// `text` formatted, or `text` unchanged when rustfmt is missing or refuses it. A refusal
+    /// other than a missing rustfmt (announced once for the run) is printed.
+    fn format(&mut self, text: &str) -> String {
+        match self.formatter.format(text) {
+            Ok(formatted) => formatted,
+            Err(err) => {
+                if self.formatter.is_available() && !self.unformatted {
+                    self.pb.println(format!(
+                        "  {} {} written unformatted: {err}",
+                        "⚠".yellow(),
+                        self.path.display()
+                    ));
+                }
+                self.unformatted = true;
+                text.to_string()
+            }
+        }
+    }
+}
+
+/// Merge a formatted regeneration of a Rust file with the file on disk, keeping its CUSTOM
+/// blocks and hand declarations. The file on disk is formatted first (a file an older generator
+/// wrote unformatted then lines up with the new text); when that formatting is refused, the
+/// file is merged as it is. Bumps `custom_warnings` for hand lines outside the markers.
+fn merge_rust(
+    full_path: &Path,
+    content: &str,
+    pass: &FormatPass<'_>,
+    custom_warnings: &mut usize,
+) -> Result<String> {
+    let pb = pass.pb;
+    let existing = match fs::read_to_string(full_path) {
+        Ok(text) => Some(pass.formatter.format(&text).unwrap_or(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("Failed to read existing file {}", full_path.display()))
+        }
+    };
+    let merged = match &existing {
+        None => content.to_string(),
+        Some(existing) => {
+            let is_mod_rs = full_path.file_name().is_some_and(|n| n == "mod.rs");
+            let merged = merge_rust_text(content, existing, is_mod_rs);
+            report_carried_and_unprotected(full_path, &merged, existing, pb, custom_warnings);
+            merged.content
+        }
+    };
+    let (merged, dropped) = drop_duplicate_mod_declarations(&merged);
+    for decl in &dropped {
+        pb.println(format!(
+            "  {} {} declared `{}` twice; kept one copy, the CUSTOM block's when there is one. Declare the file `user_owned` so the index leaves it to you.",
+            "⚠".yellow(),
+            full_path.display(),
+            decl
+        ));
+    }
+    Ok(merged)
+}
+
+/// Print the hand lines the merge moved into the trailing CUSTOM block, and warn about hand
+/// lines outside the markers that the written text will lose.
+fn report_carried_and_unprotected(
+    full_path: &Path,
+    merged: &RustMerge,
+    existing: &str,
+    pb: &ProgressBar,
+    custom_warnings: &mut usize,
+) {
+    if !merged.carried.is_empty() {
+        pb.println(format!(
+            "  {} {}: kept {} hand-written line(s) found outside the CUSTOM markers by moving them into its trailing CUSTOM block:",
+            "ℹ".cyan(),
+            full_path.display(),
+            merged.carried.len()
+        ));
+        for line in &merged.carried {
+            pb.println(format!("    {}", line.trim()));
+        }
+    }
+    // Checked against the merged text, so only lines that will really
+    // disappear are reported.
+    let warnings = unprotected_lines(&merged.content, existing);
+    if !warnings.is_empty() {
+        *custom_warnings += warnings.len();
+        pb.println(format!(
+            "  {} {} has {} unprotected custom line(s) that will be lost:",
+            "⚠".yellow(),
+            full_path.display(),
+            warnings.len()
+        ));
+        for (idx, line) in warnings.iter().take(5).enumerate() {
+            pb.println(format!("    {}. {}", idx + 1, line.trim()));
+        }
+        if warnings.len() > 5 {
+            pb.println(format!("    ... and {} more", warnings.len() - 5));
+        }
+        pb.println(format!(
+            "    {} Keep hand-written code between a `// <<< CUSTOM` line and a `// END CUSTOM` line",
+            "Tip:".cyan()
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -454,6 +556,70 @@ mod tests {
             "{written}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn write_one(dir: &Path, rel: &Path, content: &str, merge_custom: bool) -> Result<WriteStats> {
+        let mut files = HashMap::new();
+        files.insert(rel.to_path_buf(), content.to_string());
+        let generated = GeneratedOutput { files };
+        write_generated_files(&generated, dir, &empty_user_owned(), true, false, false, merge_custom)
+    }
+
+    /// Generated Rust is written as rustfmt writes it, with and without the CUSTOM merge, and a
+    /// second generation writes the same bytes.
+    #[test]
+    fn generated_rust_is_written_rustfmt_clean_and_stable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        let formatter = RustFormatter::for_root(dir);
+        assert!(formatter.is_available(), "this test needs rustfmt on PATH");
+        let generated = "//! Generated by metaphor-schema. Do not edit manually.\nuse std::fmt;use std::collections::HashMap;\npub struct A{pub x:u8,pub y:HashMap<String,u8>}\nimpl A{pub fn new(x:u8)->Self{Self{x,y:HashMap::new()}}}\n";
+        for (merge_custom, name) in [(false, "src/whole.rs"), (true, "src/merged.rs")] {
+            let rel = PathBuf::from(name);
+            let stats = write_one(dir, &rel, generated, merge_custom)?;
+            assert_eq!(stats.unformatted, 0);
+            let first = std::fs::read_to_string(dir.join(&rel))?;
+            assert_eq!(formatter.format(&first), Ok(first.clone()), "not rustfmt-clean:\n{first}");
+            assert!(first.contains("    pub fn new(x: u8) -> Self {\n"), "{first}");
+            write_one(dir, &rel, generated, merge_custom)?;
+            let second = std::fs::read_to_string(dir.join(&rel))?;
+            assert_eq!(first, second, "a second generation must write the same bytes");
+        }
+        Ok(())
+    }
+
+    /// Hand code in a CUSTOM block survives a formatted regeneration over a file an older
+    /// generator wrote unformatted: it stays between its markers, nothing is reported as about
+    /// to be lost, the result is rustfmt-clean, and regenerating again changes nothing.
+    #[test]
+    fn custom_blocks_survive_formatting_and_the_merge() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        std::fs::create_dir_all(dir.join("src"))?;
+        let formatter = RustFormatter::for_root(dir);
+        let rel = PathBuf::from("src/service.rs");
+        let on_disk = "//! Generated by metaphor-schema. Do not edit manually.\nuse crate::a::{B,C};\npub struct Svc{pub repo:B,\n    // <<< CUSTOM FIELDS\n    pub  extra:C,\n    // END CUSTOM\n}\nimpl Svc{pub fn get(&self)->u8{1}\n    // <<< CUSTOM METHODS START >>>\n    pub fn hand( &self )->u8{ self.get()+1 }\n    // <<< CUSTOM METHODS END >>>\n}\n";
+        std::fs::write(dir.join(&rel), on_disk)?;
+        let generated = "//! Generated by metaphor-schema. Do not edit manually.\nuse crate::a::{B,C};\npub struct Svc{pub repo:B,\n    // <<< CUSTOM FIELDS\n    // END CUSTOM\n}\nimpl Svc{pub fn get(&self)->u8{2}\n    // <<< CUSTOM METHODS START >>>\n    // <<< CUSTOM METHODS END >>>\n}\n";
+
+        let stats = write_one(dir, &rel, generated, true)?;
+        let first = std::fs::read_to_string(dir.join(&rel))?;
+        assert_eq!(stats.custom_warnings, 0, "{first}");
+        assert_eq!(stats.unformatted, 0, "{first}");
+        assert!(
+            first.contains("    // <<< CUSTOM FIELDS\n    pub extra: C,\n    // END CUSTOM\n"),
+            "{first}"
+        );
+        assert!(
+            first.contains("    // <<< CUSTOM METHODS START >>>\n    pub fn hand(&self) -> u8 {\n        self.get() + 1\n    }\n    // <<< CUSTOM METHODS END >>>\n"),
+            "{first}"
+        );
+        assert!(first.contains("        2\n"), "the regenerated body is written: {first}");
+        assert_eq!(formatter.format(&first), Ok(first.clone()), "not rustfmt-clean:\n{first}");
+
+        write_one(dir, &rel, generated, true)?;
+        assert_eq!(std::fs::read_to_string(dir.join(&rel))?, first);
+        Ok(())
     }
 
     /// Council 2026-07-28 (regression): a migration already on disk must NEVER be

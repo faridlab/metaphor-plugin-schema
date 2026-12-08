@@ -7,6 +7,18 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- **Generated Rust is written rustfmt-clean.** `schema generate` formats every `.rs` file it writes
+  with the consumer's rustfmt, run from the output root with its `Cargo.toml` edition, as `cargo fmt`
+  runs it. Formatting happens before the CUSTOM merge (on both the new text and the file on disk) so
+  hand code keeps its place, and a formatting that would move code across a marker is refused.
+  `schema doctor` and `schema diff` accept a formatted file as unedited generated output.
+- **`metaphor schema fmt [MODULE] [--check]`** formats a tree's existing generated files in place
+  without regenerating them, so a consumer can format files an older generator wrote without picking
+  up template drift. It never touches `user_owned` or other hand-written files. `--check` writes
+  nothing and exits non-zero when a file would change.
+
 ## [0.44.3] - 2026-12-08
 
 ### Fixed

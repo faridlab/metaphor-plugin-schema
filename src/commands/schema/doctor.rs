@@ -587,13 +587,19 @@ fn generated_file_drift(module: &str) -> Result<(Vec<String>, Vec<String>, Vec<S
         println!("  {} {} still holds hand code in a CUSTOM zone: move it into an extension file", "✗".red().bold(), f);
     }
     let (mut edited, mut missing) = (Vec::new(), Vec::new());
+    // Generation writes Rust rustfmt-formatted; a tree written before it did holds the raw text.
+    // Either is unedited generated output.
+    let formatter = super::rustfmt::RustFormatter::for_root(&root);
+    let differs = |disk: &str, content: &str| {
+        disk != content && formatter.format(content).map_or(true, |formatted| disk != formatted)
+    };
     for (path, content) in &generated.files {
         let rel = path.to_string_lossy().replace('\\', "/");
         if !rel.starts_with("src/") || !rel.ends_with(".rs") || user_owned.is_match(&rel) {
             continue;
         }
         match fs::read_to_string(root.join(path)) {
-            Ok(disk) if disk != *content => edited.push(rel),
+            Ok(disk) if differs(&disk, content) => edited.push(rel),
             Ok(_) => {}
             Err(_) => missing.push(rel),
         }

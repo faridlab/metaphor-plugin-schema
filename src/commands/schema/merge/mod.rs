@@ -19,8 +19,8 @@ mod seed;
 mod yaml_config;
 
 pub(super) use custom_blocks::{
-    detect_unprotected_custom_code, drop_duplicate_mod_declarations, hand_code_regions,
-    merge_rust_file,
+    drop_duplicate_mod_declarations, hand_code_regions, merge_rust_text, unprotected_lines,
+    RustMerge,
 };
 pub(super) use seed::{merge_seed_file, merge_seed_order};
 pub(super) use yaml_config::merge_yaml_config;

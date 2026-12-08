@@ -5,6 +5,7 @@ mod diff;
 mod discovery;
 mod doctor;
 mod events_check;
+mod fmt;
 mod generate;
 mod manifest;
 mod merge;
@@ -15,6 +16,7 @@ mod openapi_collect;
 mod parse;
 mod permissions_check;
 mod rules;
+mod rustfmt;
 mod tenancy;
 mod triggers_check;
 mod workflows_check;
@@ -316,6 +318,22 @@ pub enum SchemaAction {
         /// Module name (auto-detected from CWD if omitted)
         module: Option<String>,
     },
+    /// Format the module's existing generated Rust files in place with rustfmt
+    ///
+    /// Formats only files the generator owns (a generator banner, or a path a
+    /// generation emits), never a `user_owned` or other hand-written file, and
+    /// keeps CUSTOM blocks in place. Nothing is regenerated, so a tree written
+    /// by an older generator gets formatted without picking up template drift.
+    /// rustfmt runs from the module root with its Cargo.toml edition, as
+    /// `cargo fmt` would.
+    Fmt {
+        /// Module name (auto-detected from CWD if omitted)
+        module: Option<String>,
+
+        /// Report the files that would change, write nothing, and exit non-zero if any would
+        #[arg(long)]
+        check: bool,
+    },
     /// Vendor composed modules' generated OpenAPI specs into a consumer app
     /// (for serving via Swagger UI). Reads the `openapi_vendor` section of the
     /// app's `metaphor.codegen.yaml`. Run from the app directory.
@@ -437,6 +455,10 @@ pub fn execute(action: SchemaAction) -> Result<()> {
         SchemaAction::Undeclared { module } => {
             let module = resolve_module_arg(module, "schema undeclared")?;
             execute_undeclared(&module)
+        }
+        SchemaAction::Fmt { module, check } => {
+            let module = resolve_module_arg(module, "schema fmt")?;
+            fmt::execute_fmt(&module, check)
         }
         SchemaAction::OpenapiCollect { module } => openapi_collect::execute_openapi_collect(module),
         SchemaAction::Tenancy {
