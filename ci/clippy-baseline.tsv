@@ -80,7 +80,7 @@ clippy::too_many_arguments	1
 clippy::too_many_lines	130
 clippy::trivially_copy_pass_by_ref	6
 clippy::type_complexity	1
-clippy::uninlined_format_args	1655
+clippy::uninlined_format_args	1653
 clippy::unnecessary_debug_formatting	7
 clippy::unnecessary_map_or	3
 clippy::unnecessary_trailing_comma	2
@@ -88,7 +88,7 @@ clippy::unnecessary_wraps	85
 clippy::unnested_or_patterns	24
 clippy::unreadable_literal	12
 clippy::unused_self	200
-clippy::unwrap_used	8103
+clippy::unwrap_used	8088
 clippy::used_underscore_binding	3
 clippy::useless_format	1
 clippy::vec_init_then_push	1
