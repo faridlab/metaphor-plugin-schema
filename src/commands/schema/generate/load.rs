@@ -10,7 +10,7 @@ use anyhow::Result;
 use colored::Colorize;
 use std::path::PathBuf;
 
-use crate::ast::{HandOwnedFiles, Model, ModuleSchema};
+use crate::ast::{HandOwnedFiles, Model, ModuleSchema, TypeRef};
 use crate::resolver::{declaration_warnings, resolve_schema, ResolvedSchema};
 
 use super::super::discovery::{find_module_schema_path, find_schema_files};
@@ -162,6 +162,8 @@ fn apply_filters(
             filter.yellow()
         );
 
+        retain_enums_of_models(module_schema);
+
         module_schema.entities.retain(|entity| {
             filter_names.iter().any(|f| {
                 entity.name.eq_ignore_ascii_case(f)
@@ -209,6 +211,59 @@ fn apply_filters(
     }
 }
 
+/// Keep only the enums the (already filtered) models use: those a field names, directly or
+/// through a custom type, and those declared in one of the models' own schema files. An
+/// enum declared beside an unselected model is still kept when a selected model uses it.
+fn retain_enums_of_models(module_schema: &mut ModuleSchema) {
+    use std::collections::BTreeSet;
+
+    fn collect<'a>(type_ref: &'a TypeRef, names: &mut Vec<&'a str>) {
+        match type_ref {
+            TypeRef::Custom(name) => names.push(name),
+            TypeRef::Array(inner) | TypeRef::Optional(inner) => collect(inner, names),
+            TypeRef::Map { key, value } => {
+                collect(key, names);
+                collect(value, names);
+            }
+            TypeRef::Primitive(_) | TypeRef::ModuleRef { .. } => {}
+        }
+    }
+
+    let files: BTreeSet<&str> = module_schema
+        .models
+        .iter()
+        .filter_map(|m| m.span.file.as_deref())
+        .collect();
+
+    let mut pending = Vec::new();
+    for field in module_schema.models.iter().flat_map(|m| &m.fields) {
+        collect(&field.type_ref, &mut pending);
+    }
+    // Walk custom types transitively, so an enum used inside a type a model uses is kept.
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !used.insert(name) {
+            continue;
+        }
+        if let Some(type_def) = module_schema.type_defs.iter().find(|t| t.name == name) {
+            for field in &type_def.fields {
+                collect(&field.type_ref, &mut pending);
+            }
+        }
+    }
+
+    let keep: BTreeSet<String> = module_schema
+        .enums
+        .iter()
+        .filter(|e| {
+            used.contains(e.name.as_str())
+                || e.span.file.as_deref().is_some_and(|f| files.contains(f))
+        })
+        .map(|e| e.name.clone())
+        .collect();
+    module_schema.enums.retain(|e| keep.contains(&e.name));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +289,32 @@ mod tests {
         assert_eq!(owned.handlers, only("StoreProfile"));
         assert_eq!(owned.services, only("Order"));
         assert!(owned.dtos.is_empty());
+    }
+
+    /// A `--models` run keeps the enums of the selected models' own files and the enums those
+    /// models' fields use, wherever declared, and drops every other enum.
+    #[test]
+    fn a_models_filter_keeps_only_the_enums_the_selected_models_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let alpha = dir.path().join("alpha.model.yaml");
+        std::fs::write(
+            &alpha,
+            "models:\n  - name: Alpha\n    collection: alphas\n    fields:\n      id:\n        type: uuid\n        attributes: [\"@id\"]\n      status:\n        type: AlphaStatus\n      tags:\n        type: SharedTag[]\nenums:\n  - name: AlphaStatus\n    variants: [on, off]\n  - name: AlphaLocal\n    variants: [x, y]\n",
+        )
+        .unwrap();
+        let beta = dir.path().join("beta.model.yaml");
+        std::fs::write(
+            &beta,
+            "models:\n  - name: Beta\n    collection: betas\n    fields:\n      id:\n        type: uuid\n        attributes: [\"@id\"]\n      kind:\n        type: BetaOnly\nenums:\n  - name: SharedTag\n    variants: [a, b]\n  - name: BetaOnly\n    variants: [c, d]\n",
+        )
+        .unwrap();
+        let (mut schema, errors) = build_module_schema("m", &[alpha, beta]).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+
+        apply_filters(&mut schema, Some("Alpha"), None, None);
+
+        let mut kept: Vec<&str> = schema.enums.iter().map(|e| e.name.as_str()).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["AlphaLocal", "AlphaStatus", "SharedTag"]);
     }
 }

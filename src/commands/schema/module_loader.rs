@@ -133,7 +133,10 @@ pub(super) fn build_module_schema(
                 Ok(yaml_schema) => {
                     let enums: Vec<_> = yaml_schema.enums.to_vec();
                     for yaml_enum in enums {
-                        let enum_def = yaml_enum.into_enum();
+                        let mut enum_def = yaml_enum.into_enum();
+                        // The declaring file lets a `--models` run keep the enums of the
+                        // selected models' own files.
+                        enum_def.span.file = Some(filename.to_string());
                         if let Some(existing) =
                             module_schema.enums.iter().find(|e| e.name == enum_def.name)
                         {
@@ -298,6 +301,7 @@ pub(super) fn build_module_schema(
                     // models still without a schema inherit the module default.
                     for model in &mut models {
                         model.apply_schema_default(&module_schema_default);
+                        model.span.file = Some(filename.to_string());
                     }
                     for model in models {
                         if module_schema.models.iter().any(|m| m.name == model.name) {
