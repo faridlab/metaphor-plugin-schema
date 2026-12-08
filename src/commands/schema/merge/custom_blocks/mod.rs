@@ -10,12 +10,14 @@
 //!   blocks — every line between the markers is preserved verbatim.
 //!   Handled in [`paired_methods`].
 //!
-//! [`merge_rust_mod_custom`] is the entry point that runs both phases in
-//! order. Shared marker predicates live in [`markers`]; the
-//! [`unprotected`] scanner is exposed separately so the write loop can
-//! warn users about lines that would be lost.
+//! [`merge_rust_file`] is the entry point that runs both phases in order
+//! and, for a `mod.rs`, carries hand-written declarations found outside the
+//! markers ([`mod_declarations`]). Shared marker predicates live in
+//! [`markers`]; the [`unprotected`] scanner is exposed separately so the
+//! write loop can warn users about lines that would be lost.
 
 mod markers;
+mod mod_declarations;
 mod paired_methods;
 mod single_marker;
 mod unprotected;
@@ -26,6 +28,7 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 
+use mod_declarations::{carried_declarations, insert_into_trailing_block};
 use paired_methods::merge_custom_methods_block;
 use single_marker::{insert_custom_blocks, parse_custom_regions};
 
@@ -56,10 +59,21 @@ pub(in crate::commands::schema) fn hand_code_regions(existing: &str, generated: 
     out
 }
 
+/// Result of merging a regenerated Rust file with the one on disk.
+pub(in crate::commands::schema) struct RustMerge {
+    /// The text to write.
+    pub(in crate::commands::schema) content: String,
+    /// Hand-written `mod` / `use` lines (with their attributes and doc
+    /// comments) that sat outside the CUSTOM markers of a `mod.rs` and were
+    /// moved into its trailing CUSTOM block instead of being dropped. The
+    /// caller reports them so the user sees what moved.
+    pub(in crate::commands::schema) carried: Vec<String>,
+}
+
 /// Merge Rust files (typically `mod.rs`, but the strategy applies to any
 /// generated `.rs` file), preserving `// <<< CUSTOM` regions.
 ///
-/// Two phases:
+/// Phases:
 ///
 /// 1. **Paired `CUSTOM METHODS` blocks** ([`paired_methods`]) — extract
 ///    from the existing file and substitute into the generated content,
@@ -67,12 +81,20 @@ pub(in crate::commands::schema) fn hand_code_regions(existing: &str, generated: 
 /// 2. **Single-line `// <<< CUSTOM` markers** ([`single_marker`]) —
 ///    collect with their anchors and re-insert using the inside-vs-after
 ///    container placement heuristic.
-pub(in crate::commands::schema) fn merge_rust_mod_custom(
+/// 3. **`mod.rs` only: hand declarations** ([`mod_declarations`]) — a
+///    top-level `mod` / `use` line outside the markers that the regenerated
+///    text does not declare is moved into the trailing CUSTOM block. Other
+///    files are left to the unprotected-code warning: moving an import in an
+///    ordinary source file is not safe to do blindly.
+pub(in crate::commands::schema) fn merge_rust_file(
     generated_content: &str,
     existing_path: &Path,
-) -> Result<String> {
+) -> Result<RustMerge> {
     if !existing_path.exists() {
-        return Ok(generated_content.to_string());
+        return Ok(RustMerge {
+            content: generated_content.to_string(),
+            carried: Vec::new(),
+        });
     }
 
     let existing_content = fs::read_to_string(existing_path)
@@ -88,7 +110,21 @@ pub(in crate::commands::schema) fn merge_rust_mod_custom(
     if generated_content.ends_with('\n') && !out.ends_with('\n') {
         out.push('\n');
     }
-    Ok(out)
+
+    let is_mod_rs = existing_path.file_name().is_some_and(|n| n == "mod.rs");
+    let carried = if is_mod_rs {
+        carried_declarations(&existing_content, generated_content)
+    } else {
+        Vec::new()
+    };
+    let content = insert_into_trailing_block(&out, &carried);
+    Ok(RustMerge { content, carried })
+}
+
+/// Test shorthand for the merged text alone.
+#[cfg(test)]
+fn merge_rust_mod_custom(generated_content: &str, existing_path: &Path) -> Result<String> {
+    merge_rust_file(generated_content, existing_path).map(|m| m.content)
 }
 
 #[cfg(test)]
@@ -450,6 +486,107 @@ impl DomainPolicy<CustomerLoyaltyAccount> for CustomerLoyaltyAccountDomainPolicy
         );
         assert!(result.contains("pub struct CustomerLoyaltyAccountDomainPolicy;"));
         assert!(result.contains("impl DomainPolicy<CustomerLoyaltyAccount>"));
+    }
+}
+
+/// A hand-written module declaration or re-export that sits outside the CUSTOM
+/// markers of a `mod.rs` must survive a regeneration: in a `mod.rs` those lines
+/// are the whole content, and losing one breaks the build with unresolved imports.
+#[cfg(test)]
+mod mod_rs_declaration_carry {
+    use super::*;
+
+    /// Writes `existing` as `mod.rs` in a fresh temp directory, since the carry
+    /// applies to files of that name only.
+    fn merge_mod_rs(existing: &str, generated: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.rs");
+        std::fs::write(&path, existing).unwrap();
+        merge_rust_mod_custom(generated, &path).unwrap()
+    }
+
+    fn count_lines(haystack: &str, line: &str) -> usize {
+        haystack.lines().filter(|l| l.trim() == line).count()
+    }
+
+    #[test]
+    fn hand_pub_mod_after_last_end_marker_survives_exactly_once() {
+        let existing = "\
+pub mod order_repository;
+// <<< CUSTOM
+pub mod store_shipping_fee_repository;
+// END CUSTOM
+pub mod message_reaction_repository;
+";
+        let generated = "\
+pub mod order_repository;
+// <<< CUSTOM
+// END CUSTOM
+";
+        let merged = merge_mod_rs(existing, generated);
+        assert_eq!(
+            count_lines(&merged, "pub mod message_reaction_repository;"),
+            1,
+            "hand pub mod outside the markers must survive exactly once, got:\n{merged}"
+        );
+        assert_eq!(count_lines(&merged, "pub mod store_shipping_fee_repository;"), 1, "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "pub mod order_repository;"), 1, "got:\n{merged}");
+        // A second regeneration over the merged file is stable: the carried line is
+        // now inside a CUSTOM block and is neither lost nor carried again.
+        let again = merge_mod_rs(&merged, generated);
+        assert_eq!(
+            count_lines(&again, "pub mod message_reaction_repository;"),
+            1,
+            "second merge must keep the line once, got:\n{again}"
+        );
+    }
+
+    #[test]
+    fn hand_pub_use_outside_markers_survives_with_its_attribute() {
+        let existing = "\
+pub mod order;
+#[cfg(feature = \"extra\")]
+pub use a::B;
+pub use a::{
+    C,
+    D,
+};
+";
+        let generated = "pub mod order;\n";
+        let merged = merge_mod_rs(existing, generated);
+        assert_eq!(count_lines(&merged, "pub use a::B;"), 1, "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "#[cfg(feature = \"extra\")]"), 1, "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "pub use a::{"), 1, "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "D,"), 1, "got:\n{merged}");
+    }
+
+    #[test]
+    fn declaration_the_generator_emits_is_not_duplicated() {
+        let existing = "\
+pub mod order;
+mod payment;
+pub use order::Order; // re-exported for the handlers
+// <<< CUSTOM
+pub mod in_custom;
+// END CUSTOM
+pub mod in_custom;
+pub mod extra;
+";
+        let generated = "\
+pub mod order;
+pub mod payment;
+pub use order::Order;
+// <<< CUSTOM
+// END CUSTOM
+";
+        let merged = merge_mod_rs(existing, generated);
+        assert_eq!(count_lines(&merged, "pub mod extra;"), 1, "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "pub mod order;"), 1, "got:\n{merged}");
+        // `mod payment;` names the same module the generator now declares `pub`.
+        assert!(!merged.contains("\nmod payment;"), "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "pub mod payment;"), 1, "got:\n{merged}");
+        assert!(!merged.contains("re-exported for the handlers"), "got:\n{merged}");
+        assert_eq!(count_lines(&merged, "pub mod in_custom;"), 1, "got:\n{merged}");
     }
 }
 

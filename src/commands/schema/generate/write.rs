@@ -31,7 +31,7 @@ use walkdir::WalkDir;
 use crate::generators::GeneratedOutput;
 
 use super::super::merge::{
-    detect_unprotected_custom_code, merge_rust_mod_custom, merge_seed_file, merge_seed_order,
+    detect_unprotected_custom_code, merge_rust_file, merge_seed_file, merge_seed_order,
     merge_yaml_config,
 };
 
@@ -337,11 +337,25 @@ fn route_merge(
     }
 
     if full_path.extension().and_then(|s| s.to_str()) == Some("rs") {
-        let warnings = detect_unprotected_custom_code(content, full_path);
+        let merged = merge_rust_file(content, full_path)?;
+        if !merged.carried.is_empty() {
+            pb.println(format!(
+                "  {} {}: kept {} hand-written line(s) found outside the CUSTOM markers by moving them into its trailing CUSTOM block:",
+                "ℹ".cyan(),
+                full_path.display(),
+                merged.carried.len()
+            ));
+            for line in &merged.carried {
+                pb.println(format!("    {}", line.trim()));
+            }
+        }
+        // Checked against the merged text, so only lines that will really
+        // disappear are reported.
+        let warnings = detect_unprotected_custom_code(&merged.content, full_path);
         if !warnings.is_empty() {
             *custom_warnings += warnings.len();
             pb.println(format!(
-                "  {} {} has {} unprotected custom line(s) that may be lost:",
+                "  {} {} has {} unprotected custom line(s) that will be lost:",
                 "⚠".yellow(),
                 full_path.display(),
                 warnings.len()
@@ -353,11 +367,11 @@ fn route_merge(
                 pb.println(format!("    ... and {} more", warnings.len() - 5));
             }
             pb.println(format!(
-                "    {} Wrap custom code with `// <<< CUSTOM CODE START >>>` markers",
+                "    {} Keep hand-written code between a `// <<< CUSTOM` line and a `// END CUSTOM` line",
                 "Tip:".cyan()
             ));
         }
-        return merge_rust_mod_custom(content, full_path);
+        return Ok(merged.content);
     }
 
     // Default: write generated content as-is.
