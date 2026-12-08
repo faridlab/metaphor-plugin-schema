@@ -18,7 +18,9 @@
 //! - It is at least 3 chars long (filters out lone braces, semis, etc.).
 
 use std::collections::HashSet;
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::path::Path;
 
 use super::single_marker::protected_line_mask;
@@ -27,10 +29,8 @@ use super::single_marker::protected_line_mask;
 /// `written_content` replaces it. Callers pass the final merged text so a
 /// line the merge keeps (a CUSTOM region, a carried declaration) is not
 /// reported.
-pub(in crate::commands::schema) fn detect_unprotected_custom_code(
-    written_content: &str,
-    existing_path: &Path,
-) -> Vec<String> {
+#[cfg(test)]
+fn detect_unprotected_custom_code(written_content: &str, existing_path: &Path) -> Vec<String> {
     if !existing_path.exists() {
         return Vec::new();
     }
@@ -39,7 +39,14 @@ pub(in crate::commands::schema) fn detect_unprotected_custom_code(
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
+    unprotected_lines(written_content, &existing_content)
+}
 
+/// [`detect_unprotected_custom_code`] over the existing file's text, already in memory.
+pub(in crate::commands::schema) fn unprotected_lines(
+    written_content: &str,
+    existing_content: &str,
+) -> Vec<String> {
     let written_lines: HashSet<&str> = written_content
         .lines()
         .map(str::trim)

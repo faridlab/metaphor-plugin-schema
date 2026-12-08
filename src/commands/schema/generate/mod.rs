@@ -252,8 +252,14 @@ fn print_summary(stats: &WriteStats, total_files: usize, dry_run: bool) {
         String::new()
     };
 
+    let unformatted_part = if stats.unformatted > 0 {
+        format!(", {} written unformatted", stats.unformatted.to_string().yellow())
+    } else {
+        String::new()
+    };
+
     println!(
-        "{} {} created, {} skipped{}{}{}{}",
+        "{} {} created, {} skipped{}{}{}{}{}",
         "Complete:".green().bold(),
         stats.created.to_string().green(),
         stats.skipped.to_string().yellow(),
@@ -261,5 +267,6 @@ fn print_summary(stats: &WriteStats, total_files: usize, dry_run: bool) {
         warnings_part,
         orphans_part,
         retired_part,
+        unformatted_part,
     );
 }

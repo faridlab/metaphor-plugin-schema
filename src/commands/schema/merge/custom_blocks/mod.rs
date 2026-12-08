@@ -10,7 +10,7 @@
 //!   blocks — every line between the markers is preserved verbatim.
 //!   Handled in [`paired_methods`].
 //!
-//! [`merge_rust_file`] is the entry point that runs both phases in order
+//! [`merge_rust_text`] is the entry point that runs both phases in order
 //! and, for a `mod.rs`, carries hand-written declarations found outside the
 //! markers ([`mod_declarations`]). Shared marker predicates live in
 //! [`markers`]; the [`unprotected`] scanner is exposed separately so the
@@ -22,10 +22,13 @@ mod paired_methods;
 mod single_marker;
 mod unprotected;
 
-pub(in crate::commands::schema) use unprotected::detect_unprotected_custom_code;
+pub(in crate::commands::schema) use unprotected::unprotected_lines;
 
+#[cfg(test)]
 use anyhow::{Context, Result};
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::path::Path;
 
 use mod_declarations::{carried_declarations, insert_into_trailing_block};
@@ -86,7 +89,11 @@ pub(in crate::commands::schema) struct RustMerge {
 ///    text does not declare is moved into the trailing CUSTOM block. Other
 ///    files are left to the unprotected-code warning: moving an import in an
 ///    ordinary source file is not safe to do blindly.
-pub(in crate::commands::schema) fn merge_rust_file(
+///
+/// The write loop calls [`merge_rust_text`] with a rustfmt-normalised copy of the file on disk;
+/// this path-reading form is what the merge tests drive.
+#[cfg(test)]
+fn merge_rust_file(
     generated_content: &str,
     existing_path: &Path,
 ) -> Result<RustMerge> {
@@ -99,11 +106,22 @@ pub(in crate::commands::schema) fn merge_rust_file(
 
     let existing_content = fs::read_to_string(existing_path)
         .with_context(|| format!("Failed to read existing mod file: {:?}", existing_path))?;
+    let is_mod_rs = existing_path.file_name().is_some_and(|n| n == "mod.rs");
+    Ok(merge_rust_text(generated_content, &existing_content, is_mod_rs))
+}
 
-    let result = merge_custom_methods_block(generated_content, &existing_content);
+/// [`merge_rust_file`] over texts already in memory: `existing_content` is the file on disk (the
+/// write loop passes it rustfmt-normalised, so its lines match a formatted regeneration), and
+/// `is_mod_rs` says whether the file is a module index.
+pub(in crate::commands::schema) fn merge_rust_text(
+    generated_content: &str,
+    existing_content: &str,
+    is_mod_rs: bool,
+) -> RustMerge {
+    let result = merge_custom_methods_block(generated_content, existing_content);
 
     let generated_lines: Vec<String> = result.lines().map(|l| l.to_string()).collect();
-    let regions = parse_custom_regions(&existing_content, &generated_lines);
+    let regions = parse_custom_regions(existing_content, &generated_lines);
     let mut result_lines = generated_lines;
     insert_custom_blocks(&mut result_lines, &regions);
     let mut out = result_lines.join("\n");
@@ -111,14 +129,13 @@ pub(in crate::commands::schema) fn merge_rust_file(
         out.push('\n');
     }
 
-    let is_mod_rs = existing_path.file_name().is_some_and(|n| n == "mod.rs");
     let carried = if is_mod_rs {
-        carried_declarations(&existing_content, generated_content)
+        carried_declarations(existing_content, generated_content)
     } else {
         Vec::new()
     };
     let content = insert_into_trailing_block(&out, &carried);
-    Ok(RustMerge { content, carried })
+    RustMerge { content, carried }
 }
 
 /// Test shorthand for the merged text alone.
