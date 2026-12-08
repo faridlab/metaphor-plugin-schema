@@ -99,6 +99,7 @@ pub use workflow::{
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use crate::parser::YamlField;
 
@@ -173,6 +174,44 @@ pub struct WorkflowFile {
     pub workflows: Vec<Workflow>,
 }
 
+/// The models whose per-model file of a layer the module declares hand-owned (`user_owned:` in
+/// `metaphor.codegen.yaml`), one set of model names per layer. The generator never writes such
+/// a file, so the layer's index declares and re-exports nothing for the model either: the hand
+/// declaration (in a CUSTOM block or `mod.ext.rs`) is the only one, and the index never names
+/// items the hand file does not define.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOwnedFiles {
+    /// `src/application/service/<model>_service.rs`. The service index still declares these:
+    /// the hand file stands in for the generated service, and the model's write guard goes
+    /// into a file of its own.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub services: BTreeSet<String>,
+    /// `src/domain/repositories/<model>_repository.rs`
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub repository_traits: BTreeSet<String>,
+    /// `src/infrastructure/persistence/<model>_repository.rs`
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub repositories: BTreeSet<String>,
+    /// `src/presentation/http/<model>_handler.rs`
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handlers: BTreeSet<String>,
+    /// `src/presentation/dto/<model>_dto.rs`
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dtos: BTreeSet<String>,
+}
+
+impl HandOwnedFiles {
+    /// Whether no layer has a hand-owned model file.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.services.is_empty()
+            && self.repository_traits.is_empty()
+            && self.repositories.is_empty()
+            && self.handlers.is_empty()
+            && self.dtos.is_empty()
+    }
+}
+
 /// A complete module schema (all files combined)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModuleSchema {
@@ -186,11 +225,10 @@ pub struct ModuleSchema {
     /// function of what it is given.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub extension_files: std::collections::BTreeSet<String>,
-    /// The models whose generated service file (`src/application/service/<model>_service.rs`)
-    /// the module declares hand-owned, so the generator never writes it: a model's write guard
-    /// then goes into a file of its own. Read by the loader from `metaphor.codegen.yaml`.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub hand_owned_services: std::collections::BTreeSet<String>,
+    /// The models whose per-model file of a layer the module declares hand-owned. Read by the
+    /// loader from `metaphor.codegen.yaml`.
+    #[serde(default, skip_serializing_if = "HandOwnedFiles::is_empty")]
+    pub hand_owned: HandOwnedFiles,
     /// All type definitions
     pub type_defs: Vec<TypeDef>,
     /// All enum definitions

@@ -584,13 +584,15 @@ impl Generator for RepositoryTraitGenerator {
             return Ok(output);
         }
 
-        // Collect model names for parent mod.rs
-        let model_names: Vec<String> = schema
+        // The models the parent mod.rs names: a hand-owned trait file is declared by its owner.
+        let hand_owned = &schema.schema.hand_owned.repository_traits;
+        let indexed: Vec<&crate::ast::Model> = schema
             .schema
             .models
             .iter()
-            .map(|m| m.name.clone())
+            .filter(|m| !hand_owned.contains(&m.name))
             .collect();
+        let model_names: Vec<&str> = indexed.iter().map(|m| m.name.as_str()).collect();
 
         let mut mod_content = String::new();
         writeln!(mod_content, "//! Repository traits").unwrap();
@@ -629,12 +631,15 @@ impl Generator for RepositoryTraitGenerator {
                 );
                 output.add_file(trait_path, trait_content);
 
-                // Create subdirectory mod.rs: src/domain/repositories/{model}/mod.rs
-                let sub_mod_path =
-                    PathBuf::from(format!("src/domain/repositories/{}/mod.rs", snake_name));
-                let sub_mod_content =
-                    build_subdirectory_mod(&model.name, &format!("{}_repository", snake_name));
-                output.add_file(sub_mod_path, sub_mod_content);
+                // Create subdirectory mod.rs: src/domain/repositories/{model}/mod.rs, unless the
+                // owner of a hand-owned trait file declares the folder.
+                if !hand_owned.contains(&model.name) {
+                    let sub_mod_path =
+                        PathBuf::from(format!("src/domain/repositories/{}/mod.rs", snake_name));
+                    let sub_mod_content =
+                        build_subdirectory_mod(&model.name, &format!("{}_repository", snake_name));
+                    output.add_file(sub_mod_path, sub_mod_content);
+                }
             } else {
                 // Flat structure (original)
                 let trait_path = PathBuf::from(format!(
@@ -667,13 +672,13 @@ impl Generator for RepositoryTraitGenerator {
             }
         } else {
             // Flat structure
-            for model in &schema.schema.models {
+            for model in &indexed {
                 let snake_name = to_snake_case(&model.name);
                 writeln!(mod_content, "pub mod {}_repository;", snake_name).unwrap();
             }
             writeln!(mod_content).unwrap();
             writeln!(mod_content, "// Re-exports").unwrap();
-            for model in &schema.schema.models {
+            for model in &indexed {
                 let snake_name = to_snake_case(&model.name);
                 writeln!(mod_content, "pub use {}_repository::{{", snake_name).unwrap();
                 writeln!(mod_content, "    {}Repository,", model.name).unwrap();
@@ -827,5 +832,25 @@ mod tests {
 
         assert!(content.contains("use async_trait::async_trait;"));
         assert!(content.contains("#[async_trait]"));
+    }
+
+    /// A model whose file of this layer is hand-owned gets no line in the layer's index: a
+    /// generated `pub mod` doubled the hand declaration, and the generated `pub use` named
+    /// items the hand file does not define.
+    #[test]
+    fn a_hand_owned_model_file_gets_no_line_in_the_index() {
+        let mut schema = create_test_schema();
+        let store = crate::ast::Model::new("StoreProfile");
+        schema.schema.models.push(store);
+        let owned = &mut schema.schema.hand_owned.repository_traits;
+        owned.insert("StoreProfile".into());
+        let output = RepositoryTraitGenerator::new().generate(&schema).unwrap();
+        let index = &output.files[&PathBuf::from("src/domain/repositories/mod.rs")];
+        assert!(!index.contains("store_profile"), "{index}");
+        assert!(!index.contains("StoreProfile"), "{index}");
+        assert!(
+            index.contains("user_"),
+            "the other models keep their lines: {index}"
+        );
     }
 }

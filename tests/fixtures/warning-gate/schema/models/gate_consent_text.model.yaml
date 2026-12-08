@@ -1,0 +1,19 @@
+# A model keyed by a string: the entity, its summary DTO and every layer that takes the
+# key must use the key's declared type, never assume a Uuid.
+models:
+  - name: GateConsentText
+    collection: gate_consent_texts
+    description: "Warning-gate fixture: a text keyed by its version label"
+    fields:
+      version:
+        type: string
+        attributes: ["@id", "@max(64)"]
+        description: "Version label that identifies the text"
+      body:
+        type: string
+        attributes: ["@required", "@max(2000)"]
+        description: "The text shown to the reader"
+      metadata:
+        type: Metadata
+        attributes: ["@audit_metadata"]
+        description: "Audit metadata"

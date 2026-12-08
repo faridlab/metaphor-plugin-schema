@@ -10,7 +10,7 @@ use anyhow::Result;
 use colored::Colorize;
 use std::path::PathBuf;
 
-use crate::ast::ModuleSchema;
+use crate::ast::{HandOwnedFiles, Model, ModuleSchema};
 use crate::resolver::{declaration_warnings, resolve_schema, ResolvedSchema};
 
 use super::super::discovery::{find_module_schema_path, find_schema_files};
@@ -21,6 +21,30 @@ use super::super::module_loader::build_module_schema;
 pub(super) struct LoadedSchema {
     pub schema_path: PathBuf,
     pub resolved: ResolvedSchema,
+}
+
+/// The models whose per-model file of each layer matches a `user_owned` glob. A layer's file
+/// sits at `<dir>/<model><suffix>.rs`, or at `<dir>/<model>/<model><suffix>.rs` when the layer
+/// groups each model in a folder of its own; either path makes the model hand-owned there.
+fn hand_owned_files(models: &[Model], user_owned: &globset::GlobSet) -> HandOwnedFiles {
+    let owned = |dir: &str, suffix: &str| {
+        models
+            .iter()
+            .filter(|m| {
+                let snake = crate::utils::to_snake_case(&m.name);
+                user_owned.is_match(format!("{dir}/{snake}{suffix}.rs"))
+                    || user_owned.is_match(format!("{dir}/{snake}/{snake}{suffix}.rs"))
+            })
+            .map(|m| m.name.clone())
+            .collect()
+    };
+    HandOwnedFiles {
+        services: owned("src/application/service", "_service"),
+        repository_traits: owned("src/domain/repositories", "_repository"),
+        repositories: owned("src/infrastructure/persistence", "_repository"),
+        handlers: owned("src/presentation/http", "_handler"),
+        dtos: owned("src/presentation/dto", "_dto"),
+    }
 }
 
 pub(super) fn load_and_resolve(
@@ -42,15 +66,7 @@ pub(super) fn load_and_resolve(
     if let Some(root) = schema_path.parent() {
         module_schema.extension_files = crate::generators::extension_files_in(root);
         if let Ok(user_owned) = super::super::manifest::load_user_owned_globs(root) {
-            module_schema.hand_owned_services = module_schema
-                .models
-                .iter()
-                .filter(|m| {
-                    let path = format!("src/application/service/{}_service.rs", crate::utils::to_snake_case(&m.name));
-                    user_owned.is_match(&path)
-                })
-                .map(|m| m.name.clone())
-                .collect();
+            module_schema.hand_owned = hand_owned_files(&module_schema.models, &user_owned);
         }
     }
 
@@ -189,5 +205,33 @@ fn apply_filters(
             filtered_count,
             filter.yellow()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each layer's set holds the models whose file of that layer `metaphor.codegen.yaml`
+    /// declares `user_owned`, in the flat or the per-model folder layout, and nothing else.
+    #[test]
+    fn the_hand_owned_sets_are_filled_from_user_owned() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("metaphor.codegen.yaml"),
+            "user_owned:\n  - \"src/domain/repositories/store_profile_repository.rs\"\n  - \"src/infrastructure/persistence/store_profile/store_profile_repository.rs\"\n  - \"src/presentation/http/store_profile_handler.rs\"\n  - \"src/application/service/order_service.rs\"\n",
+        )
+        .unwrap();
+        let user_owned = super::super::super::manifest::load_user_owned_globs(root.path()).unwrap();
+        let models = [Model::new("StoreProfile"), Model::new("Order")];
+
+        let owned = hand_owned_files(&models, &user_owned);
+
+        let only = |name: &str| std::collections::BTreeSet::from([name.to_string()]);
+        assert_eq!(owned.repository_traits, only("StoreProfile"));
+        assert_eq!(owned.repositories, only("StoreProfile"));
+        assert_eq!(owned.handlers, only("StoreProfile"));
+        assert_eq!(owned.services, only("Order"));
+        assert!(owned.dtos.is_empty());
     }
 }

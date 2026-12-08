@@ -127,10 +127,115 @@ fn merge_rust_mod_custom(generated_content: &str, existing_path: &Path) -> Resul
     merge_rust_file(generated_content, existing_path).map(|m| m.content)
 }
 
+/// Drop a module declaration (`mod x;`, `pub mod x;`, `pub(crate) mod x;`) that appears a
+/// second time, word for word, in a merged file: the generator declared a module that a CUSTOM
+/// block declares too, and rustc rejects the pair (E0428). The copy inside a CUSTOM block is the
+/// one kept, since the hand owner wrote it; with no copy inside one, the first stays. Returns the
+/// file and the declarations that were dropped, so the caller can warn about each.
+pub(in crate::commands::schema) fn drop_duplicate_mod_declarations(
+    merged: &str,
+) -> (String, Vec<String>) {
+    let lines: Vec<&str> = merged.lines().collect();
+    let mut in_custom = false;
+    let mut custom = Vec::with_capacity(lines.len());
+    for line in &lines {
+        if markers::is_custom_start_marker(line) {
+            in_custom = markers::is_whole_line_custom_marker(line);
+            custom.push(true);
+        } else if in_custom && (markers::is_custom_end_marker(line) || line.trim().is_empty()) {
+            in_custom = false;
+            custom.push(true);
+        } else {
+            custom.push(in_custom);
+        }
+    }
+
+    let mut keep = vec![true; lines.len()];
+    let mut seen: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        if is_mod_declaration(line.trim()) {
+            seen.entry(line.trim()).or_default().push(i);
+        }
+    }
+    let mut dropped = Vec::new();
+    for (decl, at) in &seen {
+        if at.len() < 2 {
+            continue;
+        }
+        let kept = at
+            .iter()
+            .copied()
+            .find(|&i| custom.get(i) == Some(&true))
+            .or(at.first().copied());
+        for &i in at {
+            if Some(i) != kept {
+                if let Some(k) = keep.get_mut(i) {
+                    *k = false;
+                }
+                dropped.push((*decl).to_string());
+            }
+        }
+    }
+    if dropped.is_empty() {
+        return (merged.to_string(), dropped);
+    }
+    dropped.sort();
+    let mut out = lines
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(l, _)| *l)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if merged.ends_with('\n') {
+        out.push('\n');
+    }
+    (out, dropped)
+}
+
+/// Whether a trimmed line is exactly one module declaration of a file module.
+fn is_mod_declaration(line: &str) -> bool {
+    let rest = line
+        .strip_prefix("pub(crate) ")
+        .or_else(|| line.strip_prefix("pub "))
+        .unwrap_or(line);
+    rest.strip_prefix("mod ")
+        .and_then(|r| r.strip_suffix(';'))
+        .is_some_and(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// A module the generator declares and a CUSTOM block declares too is kept once, at the
+    /// hand declaration, and reported.
+    #[test]
+    fn a_doubled_mod_declaration_keeps_the_custom_copy() {
+        let merged = "pub mod store_profile_repository;\npub mod user_repository;\n\n// <<< CUSTOM\npub mod store_profile_repository;\n// END CUSTOM\n";
+
+        let (out, dropped) = drop_duplicate_mod_declarations(merged);
+
+        assert_eq!(out, "pub mod user_repository;\n\n// <<< CUSTOM\npub mod store_profile_repository;\n// END CUSTOM\n");
+        assert_eq!(
+            dropped,
+            vec!["pub mod store_profile_repository;".to_string()]
+        );
+    }
+
+    /// A file with no doubled declaration comes back unchanged.
+    #[test]
+    fn distinct_mod_declarations_are_left_alone() {
+        let merged = "mod a;\npub mod b;\n// <<< CUSTOM\npub mod c;\n// END CUSTOM\n";
+
+        let (out, dropped) = drop_duplicate_mod_declarations(merged);
+
+        assert_eq!(out, merged);
+        assert_eq!(dropped, Vec::<String>::new());
+    }
 
     fn write_temp(content: &str) -> (tempfile::NamedTempFile, std::path::PathBuf) {
         let mut f = tempfile::NamedTempFile::with_suffix(".rs").unwrap();

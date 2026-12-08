@@ -1446,20 +1446,38 @@ impl RustGenerator {
             writeln!(output, "    }}").unwrap();
         }
 
-        // entity_id — always Uuid-based
         writeln!(output, "    fn entity_id(&self) -> String {{").unwrap();
         writeln!(output, "        self.{}.to_string()", pk_field).unwrap();
         writeln!(output, "    }}").unwrap();
 
-        writeln!(output, "    fn set_entity_id(&mut self, id: String) {{").unwrap();
-        writeln!(
-            output,
-            "        if let Ok(uuid) = uuid::Uuid::parse_str(&id) {{"
-        )
-        .unwrap();
-        writeln!(output, "            self.{} = uuid;", pk_field).unwrap();
-        writeln!(output, "        }}").unwrap();
-        writeln!(output, "    }}").unwrap();
+        // The key arrives as text; it is stored by the key's declared type. A key that is
+        // itself text (a version label, a token hash) is taken as is, so a non-Uuid key
+        // never meets a Uuid parse; a text that does not parse leaves the key unchanged.
+        let pk_type = self.get_pk_type(model);
+        let (parse, value) = match pk_type.as_str() {
+            "String" => (None, "id"),
+            "Option<String>" => (None, "Some(id)"),
+            "Uuid" => (Some("uuid::Uuid::parse_str(&id)"), "key"),
+            "Option<Uuid>" => (Some("uuid::Uuid::parse_str(&id)"), "Some(key)"),
+            other if other.starts_with("Option<") => (Some("id.parse()"), "Some(key)"),
+            _ => (Some("id.parse()"), "key"),
+        };
+        output.push_str("    fn set_entity_id(&mut self, id: String) {\n");
+        let assign = ["self.", pk_field, " = ", value, ";\n"].concat();
+        match parse {
+            None => output.push_str(&["        ", &assign].concat()),
+            Some(parse) => output.push_str(
+                &[
+                    "        if let Ok(key) = ",
+                    parse,
+                    " {\n            ",
+                    &assign,
+                    "        }\n",
+                ]
+                .concat(),
+            ),
+        }
+        output.push_str("    }\n");
 
         // created_at
         writeln!(
@@ -3555,6 +3573,29 @@ mod tests {
             kind.contains(r#"#[sqlx(type_name = "project_type""#),
             "an enum without a schema keeps the bare name:\n{}",
             kind
+        );
+    }
+
+    /// A model keyed by a string (a version label) sets its key from the text as is: parsing
+    /// it as a Uuid assigned the wrong type and the generated entity did not compile.
+    #[test]
+    fn a_string_primary_key_is_set_without_a_uuid_parse() {
+        let yaml = "models:\n  - name: ConsentText\n    collection: consent_texts\n    fields:\n      version_id:\n        type: string\n        attributes: [\"@id\", \"@max(64)\"]\n      body:\n        type: string\n        attributes: [\"@required\"]\n";
+        let mut schema = ModuleSchema::new("consent");
+        schema.models = crate::parser::yaml_parser::parse_model_yaml_str(yaml)
+            .unwrap()
+            .into_models()
+            .unwrap();
+        let output = RustGenerator::new()
+            .generate(&ResolvedSchema { schema })
+            .unwrap();
+        let entity = &output.files[&PathBuf::from("src/domain/entity/consent_text.rs")];
+        let set_id = &entity[entity.find("fn set_entity_id").unwrap()..];
+        let set_id = &set_id[..set_id.find("\n    }").unwrap()];
+        assert!(set_id.contains("self.version_id = id;"), "{set_id}");
+        assert!(
+            !set_id.contains("Uuid"),
+            "a string key must not be parsed as a Uuid: {set_id}"
         );
     }
 }

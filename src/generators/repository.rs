@@ -711,13 +711,16 @@ impl Generator for RepositoryGenerator {
     fn generate(&self, schema: &ResolvedSchema) -> Result<GeneratedOutput, GenerateError> {
         let mut output = GeneratedOutput::new();
 
-        // Collect model names for parent mod.rs
-        let model_names: Vec<String> = schema
+        // The models the parent mod.rs names: a hand-owned repository file is declared by its
+        // owner.
+        let hand_owned = &schema.schema.hand_owned.repositories;
+        let indexed: Vec<&Model> = schema
             .schema
             .models
             .iter()
-            .map(|m| m.name.clone())
+            .filter(|m| !hand_owned.contains(&m.name))
             .collect();
+        let model_names: Vec<&str> = indexed.iter().map(|m| m.name.as_str()).collect();
 
         for model in &schema.schema.models {
             let model_snake = to_snake_case(&model.name);
@@ -739,14 +742,17 @@ impl Generator for RepositoryGenerator {
                 );
                 output.add_file(repo_path, repo_content);
 
-                // Create subdirectory mod.rs: src/infrastructure/persistence/{model}/mod.rs
-                let sub_mod_path = PathBuf::from(format!(
-                    "src/infrastructure/persistence/{}/mod.rs",
-                    model_snake
-                ));
-                let sub_mod_content =
-                    build_subdirectory_mod(&model.name, &format!("{}_repository", model_snake));
-                output.add_file(sub_mod_path, sub_mod_content);
+                // Create subdirectory mod.rs: src/infrastructure/persistence/{model}/mod.rs,
+                // unless the owner of a hand-owned repository file declares the folder.
+                if !hand_owned.contains(&model.name) {
+                    let sub_mod_path = PathBuf::from(format!(
+                        "src/infrastructure/persistence/{}/mod.rs",
+                        model_snake
+                    ));
+                    let sub_mod_content =
+                        build_subdirectory_mod(&model.name, &format!("{}_repository", model_snake));
+                    output.add_file(sub_mod_path, sub_mod_content);
+                }
             } else {
                 // Flat structure (original)
                 let repo_path = PathBuf::from(format!(
@@ -794,7 +800,7 @@ impl Generator for RepositoryGenerator {
                 }
             } else {
                 // Flat structure
-                for model in &schema.schema.models {
+                for model in &indexed {
                     writeln!(repo_mod, "mod {}_repository;", to_snake_case(&model.name)).unwrap();
                 }
                 writeln!(repo_mod).unwrap();
@@ -806,7 +812,7 @@ impl Generator for RepositoryGenerator {
 
                 // Re-exports
                 writeln!(repo_mod, "// Re-exports").unwrap();
-                for model in &schema.schema.models {
+                for model in &indexed {
                     writeln!(
                         repo_mod,
                         "pub use {}_repository::{}Repository;",
@@ -1065,5 +1071,25 @@ mod tests {
 
         // Should re-export backbone-orm types
         assert!(mod_content.contains("pub use backbone_orm::repository::"));
+    }
+
+    /// A model whose file of this layer is hand-owned gets no line in the layer's index: a
+    /// generated `pub mod` doubled the hand declaration, and the generated `pub use` named
+    /// items the hand file does not define.
+    #[test]
+    fn a_hand_owned_model_file_gets_no_line_in_the_index() {
+        let mut schema = create_test_schema();
+        let store = crate::ast::Model::new("StoreProfile");
+        schema.schema.models.push(store);
+        let owned = &mut schema.schema.hand_owned.repositories;
+        owned.insert("StoreProfile".into());
+        let output = RepositoryGenerator::new().generate(&schema).unwrap();
+        let index = &output.files[&PathBuf::from("src/infrastructure/persistence/mod.rs")];
+        assert!(!index.contains("store_profile"), "{index}");
+        assert!(!index.contains("StoreProfile"), "{index}");
+        assert!(
+            index.contains("user_"),
+            "the other models keep their lines: {index}"
+        );
     }
 }

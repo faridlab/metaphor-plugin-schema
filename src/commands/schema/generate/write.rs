@@ -31,8 +31,8 @@ use walkdir::WalkDir;
 use crate::generators::GeneratedOutput;
 
 use super::super::merge::{
-    detect_unprotected_custom_code, merge_rust_file, merge_seed_file, merge_seed_order,
-    merge_yaml_config,
+    detect_unprotected_custom_code, drop_duplicate_mod_declarations, merge_rust_file,
+    merge_seed_file, merge_seed_order, merge_yaml_config,
 };
 
 /// Counters reported after the write loop completes.
@@ -381,7 +381,16 @@ fn route_merge(
                 "Tip:".cyan()
             ));
         }
-        return Ok(merged.content);
+        let (merged, dropped) = drop_duplicate_mod_declarations(&merged.content);
+        for decl in &dropped {
+            pb.println(format!(
+                "  {} {} declared `{}` twice; kept one copy, the CUSTOM block's when there is one. Declare the file `user_owned` so the index leaves it to you.",
+                "⚠".yellow(),
+                full_path.display(),
+                decl
+            ));
+        }
+        return Ok(merged);
     }
 
     // Default: write generated content as-is.
@@ -409,6 +418,42 @@ mod tests {
 
     fn empty_user_owned() -> GlobSet {
         GlobSetBuilder::new().build().unwrap()
+    }
+
+    /// A module the regenerated index declares and the file's CUSTOM block declares too is
+    /// written once: the pair is E0428 "defined multiple times".
+    #[test]
+    fn a_mod_declared_by_the_index_and_its_custom_block_is_written_once() {
+        let dir = scratch_dir("doubled-mod");
+        let index = PathBuf::from("src/repositories_mod.rs");
+        std::fs::write(
+            dir.join(&index),
+            "pub mod user_repository;\n\n// <<< CUSTOM\npub mod store_profile_repository;\n// END CUSTOM\n",
+        )
+        .unwrap();
+        let regenerated = "pub mod store_profile_repository;\npub mod user_repository;\n\n// <<< CUSTOM\n// END CUSTOM\n";
+        let generated = GeneratedOutput {
+            files: HashMap::from([(index.clone(), regenerated.to_string())]),
+        };
+
+        write_generated_files(
+            &generated,
+            &dir,
+            &empty_user_owned(),
+            true,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+
+        let written = std::fs::read_to_string(dir.join(&index)).unwrap();
+        assert_eq!(
+            written.matches("pub mod store_profile_repository;").count(),
+            1,
+            "{written}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Council 2026-07-28 (regression): a migration already on disk must NEVER be
