@@ -63,6 +63,13 @@ pub(super) struct RustFormatter {
 impl RustFormatter {
     /// A formatter for the crate at `root`: reads its edition and checks that rustfmt runs there.
     pub(super) fn for_root(root: &Path) -> Self {
+        // The generate command's output root can be the empty relative path (a schema at
+        // `./schema`), which no process can be started in.
+        let root = if root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            root
+        };
         let available = Command::new("rustfmt")
             .arg("--version")
             .current_dir(root)
@@ -277,6 +284,11 @@ mod tests {
         let f = RustFormatter::for_root(&dir);
         assert!(f.is_available(), "these tests need rustfmt on PATH");
         f
+    }
+
+    #[test]
+    fn an_empty_relative_root_means_the_current_directory() {
+        assert!(RustFormatter::for_root(Path::new("")).is_available());
     }
 
     #[test]
