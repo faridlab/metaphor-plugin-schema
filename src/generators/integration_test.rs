@@ -328,14 +328,21 @@ const RUN_ALL_HEAD: &str = r#"        if let Some(failure) = self.preflight().aw
 
 "#;
 
-/// The collection path a model's routes mount under, module segment included, built by the
-/// same helper as the openapi generator so a suite never calls a path its document omits.
-fn collection_path(model: &Model) -> String {
+/// The collection path a model's routes mount under.
+///
+/// With `crud_mount` set (`metaphor.codegen.yaml`), the app nests the module's CRUD routes
+/// under that prefix itself, so the path is `<crud_mount>/<collection>`. Unset, it is the path
+/// the generated routes composer mounts, module segment included, built by the same helper as
+/// the openapi generator so a suite never calls a path its document omits.
+fn collection_path(model: &Model, crud_mount: Option<&str>) -> String {
     let collection = model
         .collection
         .clone()
         .unwrap_or_else(|| format!("{}s", to_snake_case(&model.name)));
-    super::openapi::mounted_collection_path(model.schema.as_deref(), &collection)
+    match crud_mount {
+        Some(prefix) => format!("{}/{}", prefix.trim_end_matches('/'), collection),
+        None => super::openapi::mounted_collection_path(model.schema.as_deref(), &collection),
+    }
 }
 
 /// Generates integration tests from schema
@@ -1055,11 +1062,12 @@ impl IntegrationTestGenerator {
         _module_name: &str,
         enums: &HashMap<String, String>,
         entity_paths: &HashMap<String, String>,
+        crud_mount: Option<&str>,
     ) -> String {
         let mut output = String::new();
         let pascal_name = &model.name;
         let snake_name = to_snake_case(&model.name);
-        let base_path = collection_path(model);
+        let base_path = collection_path(model, crud_mount);
 
         // Required intra-module foreign-key dependencies that must be seeded (a real parent
         // row must exist) before this entity can be created. (field, parent_entity, parent_path).
@@ -1579,6 +1587,7 @@ impl Generator for IntegrationTestGenerator {
 
         let models: Vec<&Model> = schema.schema.models.iter().collect();
         let module_name = &schema.schema.name;
+        let crud_mount = schema.schema.crud_mount.as_deref();
 
         // Map each enum name -> a valid variant (the first), so test payloads can emit a
         // concrete value for required enum fields instead of null.
@@ -1595,7 +1604,7 @@ impl Generator for IntegrationTestGenerator {
             .schema
             .models
             .iter()
-            .map(|m| (m.name.clone(), collection_path(m)))
+            .map(|m| (m.name.clone(), collection_path(m, crud_mount)))
             .collect();
 
         // Generate tests/integration/tests/mod.rs
@@ -1628,8 +1637,13 @@ impl Generator for IntegrationTestGenerator {
         // Generate entity-specific tests
         for model in &models {
             let snake_name = to_snake_case(&model.name);
-            let entity_test =
-                self.generate_entity_test(model, module_name, &enum_values, &entity_paths);
+            let entity_test = self.generate_entity_test(
+                model,
+                module_name,
+                &enum_values,
+                &entity_paths,
+                crud_mount,
+            );
             output.add_file(
                 PathBuf::from(format!(
                     "tests/integration/tests/{}_api_test.rs",
@@ -1698,6 +1712,30 @@ mod tests {
             "parent seeding path lacks the segment: {employee}"
         );
         assert!(!employee.contains("\"/api/v1/employees\""), "{employee}");
+    }
+
+    /// An app that nests the module's CRUD routes itself (`crud_mount` in
+    /// `metaphor.codegen.yaml`) gets suites that call its real mount, parent seeding included,
+    /// instead of the composer's `/api/v1/<segment>` path that app never serves.
+    #[test]
+    fn suite_paths_follow_the_apps_crud_mount() {
+        for (mount, companies) in [("", "/companies"), ("/api", "/api/companies")] {
+            let mut schema = organization_schema();
+            schema.schema.crud_mount = Some(mount.to_string());
+            let output = IntegrationTestGenerator::new().generate(&schema).unwrap();
+
+            let company = file(&output, "tests/integration/tests/company_api_test.rs");
+            assert!(
+                company.contains(&format!("CrudTestConfig::new(\"{companies}\"")),
+                "{company}"
+            );
+            let employee = file(&output, "tests/integration/tests/employee_api_test.rs");
+            assert!(
+                employee.contains(&format!("create_and_get_id(api, \"{companies}\"")),
+                "{employee}"
+            );
+            assert!(!employee.contains("/api/v1/"), "{employee}");
+        }
     }
 
     /// The emitted suites avoid the constructs `clippy::pedantic` reports, and every `allow`

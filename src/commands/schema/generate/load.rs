@@ -68,6 +68,7 @@ pub(super) fn load_and_resolve(
         if let Ok(user_owned) = super::super::manifest::load_user_owned_globs(root) {
             module_schema.hand_owned = hand_owned_files(&module_schema.models, &user_owned);
         }
+        module_schema.crud_mount = super::super::manifest::load_crud_mount(root)?;
     }
 
     if !parse_errors.is_empty() {

@@ -229,6 +229,11 @@ pub struct ModuleSchema {
     /// loader from `metaphor.codegen.yaml`.
     #[serde(default, skip_serializing_if = "HandOwnedFiles::is_empty")]
     pub hand_owned: HandOwnedFiles,
+    /// The path prefix the app nests this module's generated CRUD routes under (`crud_mount:`
+    /// in `metaphor.codegen.yaml`, `""` for the root). `None` means the generated routes
+    /// composer's own mount, `/api/v1/<schema segment>`. Read by the loader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crud_mount: Option<String>,
     /// All type definitions
     pub type_defs: Vec<TypeDef>,
     /// All enum definitions
