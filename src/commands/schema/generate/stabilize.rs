@@ -49,17 +49,34 @@ use super::super::migrations::{
     migration_base_name, migration_direction,
 };
 
-pub(super) fn stabilize_migration_timestamps(generated: &mut GeneratedOutput, output_dir: &Path) {
+/// Why stabilizing could not give a new migration a version.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum StabilizeError {
+    /// No 14-digit version is greater than `after`, so a new migration would reuse an
+    /// existing version or one already given out in this run.
+    #[error(
+        "no 14-digit migration version follows {after}: a new migration needs a version greater than every existing one"
+    )]
+    NoVersionAfter { after: String },
+}
+
+pub(super) fn stabilize_migration_timestamps(
+    generated: &mut GeneratedOutput,
+    output_dir: &Path,
+) -> Result<(), StabilizeError> {
     let migrations_dir = output_dir.join("migrations");
     if !migrations_dir.exists() {
-        return; // First generation: positional timestamps are correct.
+        return Ok(()); // First generation: positional timestamps are correct.
     }
 
     let index = build_migration_index(&migrations_dir);
     let Some(max_ts) = index.max_ts else {
-        return; // No timestamped files on disk — nothing to stabilize against.
+        return Ok(()); // No timestamped files on disk — nothing to stabilize against.
     };
-    let mut next_new = bump_timestamp(&max_ts);
+    // The latest version on disk or given out in this run. Each new migration takes the
+    // next one after it, so every new version is strictly greater than all versions on
+    // disk (hence never one of them) and than every version handed out before it.
+    let mut last_version = max_ts;
 
     // Group generated migration paths by base name so an up/down pair shares a
     // single timestamp decision. BTreeMap → deterministic order across runs
@@ -133,9 +150,8 @@ pub(super) fn stabilize_migration_timestamps(generated: &mut GeneratedOutput, ou
             Some(existing) => existing.clone(),
             // Genuinely new: assign the next fresh, strictly-later timestamp.
             None => {
-                let t = next_new.clone();
-                next_new = bump_timestamp(&next_new);
-                t
+                last_version = next_version(&last_version)?;
+                last_version.clone()
             }
         };
         for path in paths {
@@ -163,21 +179,42 @@ pub(super) fn stabilize_migration_timestamps(generated: &mut GeneratedOutput, ou
     for path in drop_paths {
         generated.files.remove(&path);
     }
+    Ok(())
 }
 
-/// Add one second to a `YYYYMMDDHHMMSS` timestamp string, returning the next.
-/// Falls back to the input unchanged if parsing fails (should not happen for
-/// values produced by `build_migration_index`, which only emits valid
-/// 14-digit prefixes).
-fn bump_timestamp(ts: &str) -> String {
-    use chrono::{NaiveDateTime, TimeDelta, TimeZone};
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(ts, "%Y%m%d%H%M%S") {
-        let utc = chrono::Utc.from_utc_datetime(&ndt);
-        return (utc + TimeDelta::seconds(1))
-            .format("%Y%m%d%H%M%S")
-            .to_string();
+/// The version that follows `prev`, checked to be strictly greater and of the same width
+/// so string order still sorts it after `prev`.
+fn next_version(prev: &str) -> Result<String, StabilizeError> {
+    bump_timestamp(prev)
+        .filter(|next| next.len() == prev.len() && next.as_str() > prev)
+        .ok_or_else(|| StabilizeError::NoVersionAfter {
+            after: prev.to_string(),
+        })
+}
+
+/// The version after `ts`. A valid `YYYYMMDDHHMMSS` clock time gets one second added,
+/// so `...59` rolls to the next minute. Any other run of digits (second 60 included, which
+/// chrono would read as a leap second) counts up by one, keeping its width: projects number
+/// hand-written migrations by convention (`20261210500100`, hour 50) and the index only
+/// checks for 14 digits, not for a real clock time.
+/// `None` when `ts` is not all digits or has no successor of the same width.
+fn bump_timestamp(ts: &str) -> Option<String> {
+    use chrono::{NaiveDateTime, TimeDelta, Timelike};
+    let as_clock = NaiveDateTime::parse_from_str(ts, "%Y%m%d%H%M%S")
+        .ok()
+        .filter(|ndt| ndt.nanosecond() < 1_000_000_000)
+        .and_then(|ndt| ndt.checked_add_signed(TimeDelta::seconds(1)))
+        .map(|next| next.format("%Y%m%d%H%M%S").to_string())
+        .filter(|next| next.len() == ts.len());
+    if as_clock.is_some() {
+        return as_clock;
     }
-    ts.to_string()
+    if ts.is_empty() || !ts.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let next = ts.parse::<u64>().ok()?.checked_add(1)?;
+    let next = format!("{next:0width$}", width = ts.len());
+    (next.len() == ts.len()).then_some(next)
 }
 
 #[cfg(test)]
@@ -206,10 +243,26 @@ mod tests {
 
     #[test]
     fn bump_adds_one_second() {
-        assert_eq!(bump_timestamp("20260723180001"), "20260723180002");
+        let bump = bump_timestamp;
+        assert_eq!(bump("20260723180001").as_deref(), Some("20260723180002"));
         // Rolls over minutes/hours/days correctly via chrono.
-        assert_eq!(bump_timestamp("20260723180059"), "20260723180100");
-        assert_eq!(bump_timestamp("20260723235959"), "20260724000000");
+        assert_eq!(bump("20260723180059").as_deref(), Some("20260723180100"));
+        assert_eq!(bump("20260723235959").as_deref(), Some("20260724000000"));
+    }
+
+    #[test]
+    fn bump_counts_up_when_the_version_is_not_a_clock_time() {
+        let bump = bump_timestamp;
+        // Hand-numbered versions (day, then a counter) need not be valid clock times:
+        // hour 50, minute 60, second 60.
+        assert_eq!(bump("20261210500100").as_deref(), Some("20261210500101"));
+        assert_eq!(bump("20261210236000").as_deref(), Some("20261210236001"));
+        assert_eq!(bump("20261210235960").as_deref(), Some("20261210235961"));
+        // A valid clock time still rolls over to the next day.
+        assert_eq!(bump("20261210235959").as_deref(), Some("20261211000000"));
+        // Nothing follows the largest version of this width, and non-digits have no successor.
+        assert_eq!(bump("99999999999999"), None);
+        assert_eq!(bump("2026121050010x"), None);
     }
 
     #[test]
@@ -233,7 +286,7 @@ mod tests {
             "-- new down\n".to_string(),
         );
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         // BOTH directions reuse the existing on-disk timestamp → pair stays unified.
         assert!(has(
@@ -278,7 +331,7 @@ mod tests {
             "-- down\n".to_string(),
         );
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         assert!(has(
             &generated,
@@ -330,7 +383,7 @@ mod tests {
             "-- gen\n".to_string(),
         );
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         // The generated create_user_table migration is dropped — no duplicate at
         // any timestamp (not the hand-written 20240101120000, not max+1 ...20007).
@@ -386,7 +439,7 @@ mod tests {
             generated.files.insert(mig("20260913050001", base, ".down.sql"), "DROP TABLE x;\n".into());
         }
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         let names: Vec<String> = generated
             .files
@@ -424,7 +477,7 @@ mod tests {
             "-- new\n".to_string(),
         );
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         // Must NOT be 003 (collision); must be max+1 = 007, pair unified.
         assert!(has(
@@ -465,7 +518,7 @@ mod tests {
             "-- b\n".to_string(),
         );
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         let mut tses: Vec<String> = generated
             .files
@@ -478,6 +531,70 @@ mod tests {
         tses.sort();
         tses.dedup();
         assert_eq!(tses.len(), 2); // no duplicates
+    }
+
+    #[test]
+    fn new_migrations_follow_a_hand_numbered_version_that_is_not_a_clock_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let md = dir.join("migrations");
+        std::fs::create_dir_all(&md).unwrap();
+        // Hand-written, no generator marker, numbered by convention (hour 50).
+        std::fs::write(
+            md.join("20261210500100_store_role_policy_sets.up.sql"),
+            "CREATE TABLE IF NOT EXISTS store.role_policy_sets (id uuid);\n",
+        )
+        .unwrap();
+
+        let mut generated = GeneratedOutput::default();
+        for (positional, base) in [
+            ("20260426220001", "create_industry_table"),
+            ("20260426220002", "create_company_table"),
+            ("20260426220003", "create_branch_table"),
+        ] {
+            for dir_kind in [".up.sql", ".down.sql"] {
+                generated
+                    .files
+                    .insert(mig(positional, base, dir_kind), "-- new\n".to_string());
+            }
+        }
+
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
+
+        // Distinct, strictly increasing, all after the hand-written version.
+        for (ts, base) in [
+            ("20261210500101", "create_industry_table"),
+            ("20261210500102", "create_company_table"),
+            ("20261210500103", "create_branch_table"),
+        ] {
+            assert!(has(&generated, ts, base, ".up.sql"), "{base} up at {ts}");
+            assert!(
+                has(&generated, ts, base, ".down.sql"),
+                "{base} down at {ts}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_migration_with_no_later_version_left_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let md = dir.join("migrations");
+        std::fs::create_dir_all(&md).unwrap();
+        write_authored(&md, "99999999999999", "add_audit_triggers", ".up.sql");
+
+        let mut generated = GeneratedOutput::default();
+        generated.files.insert(
+            mig("20260426220001", "create_industry_table", ".up.sql"),
+            "-- new\n".to_string(),
+        );
+
+        let result = stabilize_migration_timestamps(&mut generated, dir);
+
+        assert!(
+            matches!(&result, Err(StabilizeError::NoVersionAfter { after }) if after == "99999999999999"),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -502,7 +619,7 @@ mod tests {
             );
         }
 
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
 
         for d in [".up.sql", ".down.sql"] {
             assert!(has(&generated, "20260927110004", "create_salary_component_version_table", d));
@@ -524,7 +641,7 @@ mod tests {
             mig("20260426220001", "create_company_table", ".up.sql"),
             "x".to_string(),
         );
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
         assert!(has(
             &generated,
             "20260426220001",
@@ -549,7 +666,7 @@ mod tests {
             PathBuf::from("src/domain/entity/company.rs"),
             "pub struct Company;\n".to_string(),
         );
-        stabilize_migration_timestamps(&mut generated, dir);
+        stabilize_migration_timestamps(&mut generated, dir).unwrap();
         assert!(generated
             .files
             .contains_key(Path::new("src/domain/entity/company.rs")));

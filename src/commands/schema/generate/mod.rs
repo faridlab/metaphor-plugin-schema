@@ -123,7 +123,7 @@ pub(super) fn execute_generate(
     // later timestamp — under both plain generate and --force. Must run before
     // write. (Migrations are immutable: the write phase never overwrites or
     // deletes an existing migration, even under --force. Council 2026-07-28.)
-    stabilize_migration_timestamps(&mut generated, &output_dir);
+    stabilize_migration_timestamps(&mut generated, &output_dir)?;
 
     // The orphan report only makes sense on a full run: any filter (targets,
     // models, hooks, workflows) or a split layout emits a partial file set and
