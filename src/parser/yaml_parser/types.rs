@@ -150,6 +150,11 @@ pub struct YamlModel {
     /// be created/updated/deleted through generic CRUD.
     #[serde(default)]
     pub read_only: Option<bool>,
+    /// The model is a spec only: its code and migrations are hand-written, so no generation
+    /// target emits a file or a wiring line for it. It is still validated and read by
+    /// `schema rules` and `schema doctor`.
+    #[serde(default)]
+    pub hand_built: Option<bool>,
     /// The permission each generic action needs when it is not `<entity>:<action>`, keyed by
     /// `read`, `create`, `update`, `delete`, `restore` or `purge`.
     #[serde(default)]

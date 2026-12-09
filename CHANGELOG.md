@@ -7,6 +7,17 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- **`hand_built: true` marks a model as a spec only.** The model is still parsed, validated and read by
+  `schema rules` and `schema doctor`, but no generation target writes a file, an index line or a wiring line
+  for it: no entity, repository, service, handler, DTO, event, test suite, migration or seed, and no service
+  or route in `lib.rs`, the app state, the route composers or the permission seed. Its hooks and the enums
+  only hand-built models use go with it. Use it for a model whose code and migrations are hand-written: before,
+  a full generation wired a service for such a model that its hand files never provide. Validation refuses
+  `generators:` lists on a hand-built model and a generated model whose field or relation names one. The
+  Kotlin generator skips it too; the webapp generator does not read per-model gating yet.
+
 ### Changed
 
 - **Generated domain code does no IO.** Entities no longer derive `sqlx::FromRow` and enums no longer derive

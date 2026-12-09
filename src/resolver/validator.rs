@@ -36,6 +36,9 @@ impl<'a> SchemaValidator<'a> {
             errors.extend(self.validate_model(model));
         }
 
+        // Hand-built models: no generated code may name them
+        errors.extend(hand_built_problems(self.schema).into_iter().map(ResolveError::validation));
+
         // Validate enums
         for enum_def in &self.schema.enums {
             errors.extend(self.validate_enum(enum_def));
@@ -1275,6 +1278,42 @@ fn scheduled_job_warnings(schema: &ModuleSchema) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// What a `hand_built: true` model cannot be combined with. A hand-built model skips every
+/// generation target, so per-model generator lists on it say nothing, and a generated model
+/// whose field or relation names it would reference an entity the generator never writes.
+fn hand_built_problems(schema: &ModuleSchema) -> Vec<String> {
+    fn names_model(t: &crate::ast::TypeRef, model: &str) -> bool {
+        use crate::ast::TypeRef;
+        match t {
+            TypeRef::Custom(n) => n == model,
+            TypeRef::Array(inner) | TypeRef::Optional(inner) => names_model(inner, model),
+            TypeRef::Map { key, value } => names_model(key, model) || names_model(value, model),
+            TypeRef::Primitive(_) | TypeRef::ModuleRef { .. } => false,
+        }
+    }
+    let mut problems = Vec::new();
+    for hand in schema.models.iter().filter(|m| m.hand_built) {
+        if !hand.enabled_generators.is_empty() || !hand.disabled_generators.is_empty() {
+            problems.push(format!(
+                "Model '{}' is `hand_built: true`, which already turns every generator off; drop its `generators:` lists",
+                hand.name
+            ));
+        }
+        for generated in schema.models.iter().filter(|m| !m.hand_built) {
+            let field = generated.fields.iter().find(|f| names_model(&f.type_ref, &hand.name)).map(|f| &f.name);
+            let relation = generated.relations.iter().find(|r| names_model(&r.target, &hand.name)).map(|r| &r.name);
+            if let Some(name) = field.or(relation) {
+                problems.push(format!(
+                    "Model '{}' ('{}') names the hand-built model '{}', whose entity the generator never writes; \
+                     keep the reference as a plain id, or mark '{}' `hand_built: true` too",
+                    generated.name, name, hand.name, generated.name
+                ));
+            }
+        }
+    }
+    problems
 }
 
 #[cfg(test)]

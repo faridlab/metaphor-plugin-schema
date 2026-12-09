@@ -352,6 +352,37 @@ wins. Models that opt out of a target are dropped wholesale from that
 target's output — no file is written and no entry appears in the
 generated parent `mod.rs`.
 
+**Hand-built models (`hand_built: true`):**
+
+A model whose code is written by hand (its entity, repository, service,
+handler and migrations), with the schema kept as its spec, says so:
+
+```yaml
+models:
+  - name: StoreFollow
+    collection: store_follows
+    hand_built: true      # spec only: the hand code and migrations own it
+    fields: { ... }
+```
+
+Every generation target skips such a model, so no file is written for it
+and no generated file names it: no `mod.rs` line, no service or route in
+`lib.rs`, the app state or the route composers, no migration, seed or
+permission-seed row, and no integration-test suite. Its hooks and the enums
+that only hand-built models use go with it; an enum a generated model also
+uses is still generated. The model is still parsed and validated, and
+`schema rules` and `schema doctor` still read it, so its declared rules keep
+their `enforced_by:` pointers into the hand code.
+
+It differs from listing files under `user_owned:` in `metaphor.codegen.yaml`:
+`user_owned:` keeps one file of a model by hand while the generator still
+writes and wires the model's other layers; `hand_built: true` takes the whole
+model out of generation. A hand-built model takes no `generators:` lists
+(they would say nothing), and a generated model may not name one as a field
+or relation type, since the generator never writes its entity: keep such a
+reference a plain id. The Kotlin generator skips hand-built models too; the
+webapp generator does not read per-model gating yet.
+
 See the per-platform docs for the full target catalog:
 
 | Platform | Target list |

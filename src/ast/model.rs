@@ -43,6 +43,14 @@ pub struct Model {
     /// model YAML (or the `@read_only` model attribute). Defaults to false.
     #[serde(default)]
     pub read_only: bool,
+    /// `hand_built: true` — the schema declares this model as a spec only; its code (entity,
+    /// repository, service, handler, routes, wiring) and its migrations are written by hand.
+    /// The model is still parsed, validated and read by `schema rules` and `schema doctor`,
+    /// but no generation target emits a file, an index line or a wiring line for it, and an
+    /// enum only hand-built models use is not generated either
+    /// ([`crate::generators::model_skips_target`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hand_built: bool,
     /// `requires:` — the permission a generic action of this entity needs when it is not the
     /// default `<entity>:<action>`, keyed by `read`, `create`, `update`, `delete`, `restore` or
     /// `purge`. Values are as written in the schema (either spelling); [`crate::rbac`] reads them.

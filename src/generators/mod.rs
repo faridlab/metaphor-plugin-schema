@@ -533,6 +533,13 @@ pub fn generate_all_with_options(
             .schema
             .models
             .retain(|m| !model_skips_target(m, target));
+        // What belongs to hand-built models alone goes with them: their hooks and the enums
+        // no generated model or shared type uses. The hand code already owns those.
+        let hand_only = hand_built_only_enums(&schema.schema);
+        let hand_models: std::collections::BTreeSet<&str> =
+            schema.schema.models.iter().filter(|m| m.hand_built).map(|m| m.name.as_str()).collect();
+        cloned.schema.enums.retain(|e| !hand_only.contains(&e.name));
+        cloned.schema.hooks.retain(|h| !hand_models.contains(h.model_ref.as_str()));
         std::borrow::Cow::Owned(cloned)
     };
 
@@ -667,6 +674,45 @@ pub fn generate_all_with_options(
     }
 
     Ok(output)
+}
+
+/// The enums only hand-built models use: a field of a hand-built model names them, and no
+/// field of a generated model or of a shared type does. A hand-built model's hand code owns
+/// these types, so no target generates them.
+pub(crate) fn hand_built_only_enums(schema: &crate::ast::ModuleSchema) -> std::collections::BTreeSet<String> {
+    fn names(t: &crate::ast::TypeRef, out: &mut std::collections::BTreeSet<String>) {
+        use crate::ast::TypeRef;
+        match t {
+            TypeRef::Custom(n) => {
+                out.insert(n.clone());
+            }
+            TypeRef::Array(inner) | TypeRef::Optional(inner) => names(inner, out),
+            TypeRef::Map { key, value } => {
+                names(key, out);
+                names(value, out);
+            }
+            TypeRef::Primitive(_) | TypeRef::ModuleRef { .. } => {}
+        }
+    }
+    let mut hand = std::collections::BTreeSet::new();
+    let mut generated = std::collections::BTreeSet::new();
+    for model in &schema.models {
+        let out = if model.hand_built { &mut hand } else { &mut generated };
+        for field in &model.fields {
+            names(&field.type_ref, out);
+        }
+    }
+    for type_def in &schema.type_defs {
+        for field in &type_def.fields {
+            names(&field.type_ref, &mut generated);
+        }
+    }
+    schema
+        .enums
+        .iter()
+        .filter(|e| hand.contains(&e.name) && !generated.contains(&e.name))
+        .map(|e| e.name.clone())
+        .collect()
 }
 
 /// Generation targets
@@ -830,12 +876,18 @@ pub fn parse_targets(s: &str) -> Vec<GenerationTarget> {
 }
 
 /// True when a single model opts out of (or fails to opt in to) `target`
-/// via its YAML `config.generators.enabled` / `config.generators.disabled`.
+/// via its YAML `config.generators.enabled` / `config.generators.disabled`,
+/// or is declared `hand_built: true`, which skips every target.
 ///
 /// Matching is alias-aware: any string `from_str()` accepts (e.g. `handler`,
 /// `handlers`, `rest`) resolves to the canonical [`GenerationTarget`] before
 /// comparison.
 pub(crate) fn model_skips_target(model: &crate::ast::Model, target: GenerationTarget) -> bool {
+    // A hand-built model is a spec only: every target skips it, so no file, index line or
+    // wiring line (lib.rs, app state, route composers, permission seed) names it.
+    if model.hand_built {
+        return true;
+    }
     // Whitelist mode: if enabled is non-empty, only listed targets pass.
     if !model.enabled_generators.is_empty() {
         let allowed = model
@@ -967,6 +1019,10 @@ pub(crate) fn filter_targets_by_config(
 
     filtered
 }
+
+#[cfg(test)]
+#[path = "hand_built_tests.rs"]
+mod hand_built_tests;
 
 #[cfg(test)]
 mod tests {
