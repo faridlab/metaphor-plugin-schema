@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-09
+
 ### Changed
 
 - **Generated domain code does no IO.** Entities no longer derive `sqlx::FromRow` and enums no longer derive
