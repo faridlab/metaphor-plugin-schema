@@ -1078,3 +1078,110 @@ pub use error::ServiceResult;
         );
     }
 }
+
+/// A model that becomes `@audited` gains `create_<m>_history_route` in its grouped handler
+/// re-export, so the regenerated `mod.rs` writes `pub use <m>_handler::{.., create_<m>_history_route}`
+/// where the file on disk has the same group without it. The old group's paths are all in the new
+/// one, so it is not carried into the CUSTOM block; carrying it imported each route twice (E0252).
+#[cfg(test)]
+mod audited_flip_reexport {
+    use super::*;
+    use crate::ast::{Attribute, Model, ModuleSchema};
+    use crate::generators::{Generator, HandlerGenerator};
+    use crate::resolver::ResolvedSchema;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn http_mod(audited: bool) -> String {
+        let mut schema = ModuleSchema::new("shop");
+        let mut payout = Model { name: "Payout".into(), collection: Some("payouts".into()), ..Default::default() };
+        if audited {
+            payout.attributes.push(Attribute::new("audited"));
+        }
+        schema.models.push(payout);
+        let out = HandlerGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
+        out.files[&PathBuf::from("src/presentation/http/mod.rs")].clone()
+    }
+
+    /// Every path the `pub use` lines of `text` import, with how often.
+    fn imported_paths(text: &str) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        let mut pending: Option<String> = None;
+        for line in text.lines() {
+            let t = line.trim();
+            let stmt = match pending.take() {
+                Some(mut acc) => {
+                    acc.push_str(t);
+                    acc
+                }
+                None if t.starts_with("pub use ") => t.to_string(),
+                None => continue,
+            };
+            if !stmt.ends_with(';') {
+                pending = Some(stmt);
+                continue;
+            }
+            let body = stmt.trim_start_matches("pub use ").trim_end_matches(';');
+            let (base, items) = match body.split_once("::{") {
+                Some((b, rest)) => (b, rest.trim_end_matches('}')),
+                None => ("", body),
+            };
+            for item in items.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+                let path = if base.is_empty() { item.to_string() } else { format!("{base}::{item}") };
+                *counts.entry(path).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
+    fn assert_each_path_once(merged: &str) {
+        let twice: Vec<_> = imported_paths(merged).into_iter().filter(|(_, n)| *n > 1).collect();
+        assert!(twice.is_empty(), "imported more than once: {twice:?}\n{merged}");
+    }
+
+    #[test]
+    fn a_model_turning_audited_does_not_import_its_routes_twice() {
+        let before = http_mod(false);
+        let after = http_mod(true);
+        assert!(after.contains("create_payout_history_route"), "{after}");
+        let merged = merge_rust_text(&after, &before, true);
+        assert!(merged.carried.is_empty(), "carried: {:?}", merged.carried);
+        assert_each_path_once(&merged.content);
+    }
+
+    /// The write loop merges rustfmt output, which wraps a long group over several lines and
+    /// sorts its items; the old group is still covered path by path.
+    #[test]
+    fn a_wrapped_and_sorted_group_is_covered_path_by_path() {
+        let before = "\
+pub mod payout_handler;
+
+// <<< CUSTOM
+// END CUSTOM
+
+// Re-exports
+pub use payout_handler::{
+    create_payout_read_routes, create_payout_routes, create_payout_write_routes, payout_permissions,
+};
+// <<< CUSTOM
+// END CUSTOM
+";
+        let after = "\
+pub mod payout_handler;
+
+// <<< CUSTOM
+// END CUSTOM
+
+// Re-exports
+pub use payout_handler::{
+    create_payout_history_route, create_payout_read_routes, create_payout_routes,
+    create_payout_write_routes, payout_permissions,
+};
+// <<< CUSTOM
+// END CUSTOM
+";
+        let merged = merge_rust_text(after, before, true);
+        assert!(merged.carried.is_empty(), "carried: {:?}", merged.carried);
+        assert_each_path_once(&merged.content);
+    }
+}
