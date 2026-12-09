@@ -525,7 +525,14 @@ pub fn model_write_hooks(
             "        backbone_core::write_hooks::in_trigger(async {{"
         )
         .unwrap();
-        writeln!(out, "            let old_json = change.before().and_then(|b| serde_json::to_value(b).ok());").unwrap();
+        // An old row that cannot be read fails the write with a typed error (NS03): read as
+        // absent, it would make every trigger see a create.
+        writeln!(
+            out,
+            "            let old_json = change.before().map(serde_json::to_value).transpose()"
+        )
+        .unwrap();
+        writeln!(out, "                .map_err(|e| ServiceError::Internal(format!(\"a row could not be read for its triggers: {{e}}\")))?;").unwrap();
         writeln!(
             out,
             "            let old_row = old_json.as_ref().unwrap_or(&serde_json::Value::Null);"
@@ -537,10 +544,15 @@ pub fn model_write_hooks(
             "            let aggregate_id = change.subject().entity_id();"
         )
         .unwrap();
-        writeln!(out, "            let company = write.company_of(&serde_json::to_value(change.subject()).unwrap_or(serde_json::Value::Null));").unwrap();
         writeln!(
             out,
-            "            let _ = (&ctx, &old_row, &aggregate_id, company);"
+            "            let subject_row = serde_json::to_value(change.subject())"
+        )
+        .unwrap();
+        writeln!(out, "                .map_err(|e| ServiceError::Internal(format!(\"a row could not be read for its triggers: {{e}}\")))?;").unwrap();
+        writeln!(
+            out,
+            "            let company = write.company_of(&subject_row);"
         )
         .unwrap();
         write!(out, "{}", trig.before).unwrap();
@@ -568,9 +580,10 @@ pub fn model_write_hooks(
     if reads_old {
         writeln!(
             out,
-            "        let old = change.before().and_then(|b| serde_json::to_value(b).ok());"
+            "        let old = change.before().map(serde_json::to_value).transpose()"
         )
         .unwrap();
+        writeln!(out, "            .map_err(|e| ServiceError::Internal(format!(\"a row could not be read for its events: {{e}}\")))?;").unwrap();
         writeln!(
             out,
             "        let old_row = old.as_ref().unwrap_or(&serde_json::Value::Null);"
@@ -587,10 +600,6 @@ pub fn model_write_hooks(
     writeln!(out, "        let aggregate_id = subject.entity_id();").unwrap();
     writeln!(out, "        let company = write.company_of(row);").unwrap();
     if !trig.after.is_empty() {
-        writeln!(out, "        let _ = (&aggregate_id, company);").unwrap();
-        if reads_context {
-            writeln!(out, "        let _ = &ctx;").unwrap();
-        }
         writeln!(out).unwrap();
         writeln!(
             out,

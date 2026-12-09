@@ -918,15 +918,22 @@ pub fn create_{snake}_history_route(pool: sqlx::PgPool) -> axum::Router {{
         // `AuthMiddleware::authenticate` takes a token string, not a request.
         // Pull the bearer token out of the Authorization header here so the
         // generated code matches the trait signature.
-        writeln!(output, "                let token = req.headers()").unwrap();
-        writeln!(
-            output,
-            "                    .get(axum::http::header::AUTHORIZATION)"
-        )
-        .unwrap();
-        writeln!(output, "                    .and_then(|h| h.to_str().ok())").unwrap();
-        writeln!(output, "                    .and_then(|raw| raw.strip_prefix(\"Bearer \").or_else(|| raw.strip_prefix(\"bearer \")))").unwrap();
-        writeln!(output, "                    .unwrap_or(\"\");").unwrap();
+        // A header that is not visible ASCII is matched as an error and refused like a missing
+        // token, never folded away with `.ok()` (NS03).
+        output.push_str(
+            "                let header = req.headers()\n\
+             \x20                   .get(axum::http::header::AUTHORIZATION)\n\
+             \x20                   .map(axum::http::HeaderValue::to_str)\n\
+             \x20                   .transpose();\n\
+             \x20               // A header that is not visible ASCII carries no bearer token: the\n\
+             \x20               // request is refused as unauthenticated.\n\
+             \x20               let token = match header {\n\
+             \x20                   Ok(raw) => raw\n\
+             \x20                       .and_then(|raw| raw.strip_prefix(\"Bearer \").or_else(|| raw.strip_prefix(\"bearer \")))\n\
+             \x20                       .unwrap_or(\"\"),\n\
+             \x20                   Err(_) => \"\",\n\
+             \x20               };\n",
+        );
         writeln!(
             output,
             "                match auth.authenticate(token).await {{"
