@@ -207,6 +207,11 @@ pub struct HandOwnedFiles {
     /// clock-reading stamps for it are not emitted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub entity_index: bool,
+    /// The files of `src/exports/` (`types`, `services`, `events`, by stem) the module owns by
+    /// hand. The generated `src/exports/mod.rs` still re-exports each: its public items are the
+    /// module's API even when the generator writes none of them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub exports: BTreeSet<String>,
 }
 
 impl HandOwnedFiles {
@@ -220,6 +225,7 @@ impl HandOwnedFiles {
             && self.dtos.is_empty()
             && self.entities.is_empty()
             && !self.entity_index
+            && self.exports.is_empty()
     }
 }
 

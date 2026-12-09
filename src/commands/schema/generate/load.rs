@@ -59,6 +59,11 @@ fn hand_owned_files(
             .map(str::to_string)
             .collect(),
         entity_index: user_owned.is_match("src/domain/entity/mod.rs"),
+        exports: ["types", "services", "events"]
+            .into_iter()
+            .filter(|stem| user_owned.is_match(format!("src/exports/{stem}.rs")))
+            .map(str::to_string)
+            .collect(),
     }
 }
 

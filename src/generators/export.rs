@@ -135,12 +135,19 @@ impl ExportGenerator {
 
         writeln!(output, "// Re-export all public types").unwrap();
         // A file with no public item re-exports nothing: its glob would be an unused import.
+        // A hand-owned file, or one a `<file>.ext.rs` extends, is the module's API whatever the
+        // generated text holds, so it keeps its glob.
         for (module, content) in [
             ("types", self.generate_types(schema)),
             ("services", self.generate_services(schema)),
             ("events", self.generate_events(schema)),
         ] {
-            if content.lines().any(|l| l.starts_with("pub ")) {
+            let hand = schema.schema.hand_owned.exports.contains(module)
+                || schema
+                    .schema
+                    .extension_files
+                    .contains(&format!("src/exports/{module}.ext.rs"));
+            if hand || content.lines().any(|l| l.starts_with("pub ")) {
                 writeln!(output, "pub use {module}::*;").unwrap();
             }
         }
@@ -781,6 +788,32 @@ mod tests {
             .unwrap();
         assert!(
             !plain.files[&PathBuf::from("src/exports/types.rs")].contains("crate::domain::entity")
+        );
+    }
+
+    #[test]
+    fn a_hand_owned_or_extended_exports_file_keeps_its_re_export() {
+        let index = |schema: &ResolvedSchema| {
+            ExportGenerator::new().generate(schema).unwrap().files
+                [&PathBuf::from("src/exports/mod.rs")]
+                .clone()
+        };
+        // The generated services file declares nothing public: its glob would be unused.
+        assert!(!index(&create_test_schema()).contains("pub use services::*;"));
+        let mut owned = create_test_schema();
+        owned.schema.hand_owned.exports.insert("services".into());
+        assert!(
+            index(&owned).contains("pub use services::*;"),
+            "a hand-owned services.rs is the module's API"
+        );
+        let mut extended = create_test_schema();
+        extended
+            .schema
+            .extension_files
+            .insert("src/exports/services.ext.rs".into());
+        assert!(
+            index(&extended).contains("pub use services::*;"),
+            "services.ext.rs re-exports through services.rs"
         );
     }
 
