@@ -42,6 +42,9 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
   `Authorization` header explicitly; the test harness reports a failed seed on stderr; a projection traces
   whether a stored event applied instead of `let _ =`; the `let _ = ..` lines that silenced unused bindings
   are gone (the hooks already carry a reasoned allow).
+- **A generated repository's `offset()` uses `saturating_mul`**, so a consumer that denies
+  `clippy::arithmetic_side_effects` sees no hit in it (the product of two `u32` widened to `u64` cannot overflow;
+  the value is unchanged).
 - **Test values take their random suffix from `Uuid::as_fields`**, not `split('-').next().unwrap()`.
 
 ### Fixed
