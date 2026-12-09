@@ -23,6 +23,7 @@ pub mod openapi;
 // TODO: pub mod permission;
 pub mod dto;
 pub(crate) mod entity_io;
+pub(crate) mod imports;
 pub mod export;
 pub mod integration;
 pub mod integration_test;

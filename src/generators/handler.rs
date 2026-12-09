@@ -73,7 +73,9 @@ impl HandlerGenerator {
             }
         }
 
-        Ok(output)
+        // The import block is the same for every model; drop what this one never names, so
+        // the file needs no `unused_imports` allow.
+        Ok(super::imports::prune_unused_imports(&output))
     }
 
     fn write_imports(
@@ -2070,8 +2072,9 @@ mod tests {
             .unwrap();
 
         // DTOs are imported from the dto generator, not defined inline (Phase 3)
-        assert!(handler.contains("use crate::presentation::dto::{CreateUserDto, UpdateUserDto, PatchUserDto, UserResponseDto};"),
-            "Handler should import DTOs from presentation layer");
+        // Only the DTOs the routes name are imported; the rest are pruned.
+        assert!(handler.contains("use crate::presentation::dto::{CreateUserDto, UpdateUserDto"),
+            "Handler should import DTOs from presentation layer: {handler}");
         assert!(
             !handler.contains("pub struct CreateUserDto"),
             "Handler should not define DTOs inline"
