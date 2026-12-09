@@ -49,6 +49,13 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ### Fixed
 
+- **The exports index keeps re-exporting a hand-owned or extended exports file.** `src/exports/mod.rs` wrote
+  `pub use services::*;` only when the generated `services.rs` declared a public item, so a module that owns
+  `src/exports/services.rs` (`user_owned`) or extends it with `services.ext.rs` lost its public query services
+  or failed to compile. The same holds for `types` and `events`.
+- **An impl-only extension file gets no glob re-export.** An item file's `<name>.ext.rs` holding only `impl`
+  blocks was attached with `pub use <name>_ext::*;`, an unused import; the glob is now written only when the
+  extension declares a public item.
 - **No orphan `src/handlers/custom.rs`.** The `handlers-module` target wrote a custom-handlers stub that the
   `src/handlers/mod.rs` from `app-state` never declared, so no build compiled it. The target now writes no file
   (the name is still accepted). A `custom.rs` an earlier run left is marked "Safe to edit", so it stays on disk.
