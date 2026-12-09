@@ -36,13 +36,24 @@ pub(super) fn weave_extensions(generated: &mut GeneratedOutput, output_dir: &Pat
         } else {
             let stem = &name[..name.len() - 3];
             let ext = format!("{stem}.ext.rs");
-            if output_dir.join(dir).join(&ext).is_file() {
+            let ext_path = output_dir.join(dir).join(&ext);
+            if ext_path.is_file() {
+                // An extension holding only impl blocks exports nothing: a glob of it would be an
+                // unused import. Unreadable, it is re-exported as before.
+                let exports = std::fs::read_to_string(&ext_path).map_or(true, |text| declares_public_item(&text));
+                let reexport = if exports { format!("pub use {stem}_ext::*;\n") } else { String::new() };
                 content.push_str(&format!(
-                    "\n// This file's extension (hand-written; ADR-0031).\n#[path = \"{ext}\"]\nmod {stem}_ext;\npub use {stem}_ext::*;\n"
+                    "\n// This file's extension (hand-written; ADR-0031).\n#[path = \"{ext}\"]\nmod {stem}_ext;\n{reexport}"
                 ));
             }
         }
     }
+}
+
+/// Whether an extension file declares a public item at its top level (`pub fn`, `pub struct`,
+/// `pub use`, `pub(crate) ...`), so a glob re-export of it names something.
+fn declares_public_item(text: &str) -> bool {
+    text.lines().any(|line| line.starts_with("pub ") || line.starts_with("pub("))
 }
 
 /// The generated Rust files whose copy on disk still holds hand code in a CUSTOM zone, in any
@@ -215,6 +226,7 @@ mod tests {
         for f in ["period_close_service.rs", "user_service.ext.rs", "mod.ext.rs", "verbs/mod.rs", "stray.rs"] {
             std::fs::write(svc.join(f), "").unwrap();
         }
+        std::fs::write(svc.join("user_service.ext.rs"), "pub fn user_extra() {}\n").unwrap();
         let mut owned = GlobSetBuilder::new();
         for g in ["src/application/service/period_close_service.rs", "src/application/service/verbs/**", "src/**/*.ext.rs"] {
             owned.add(Glob::new(g).unwrap());
@@ -230,6 +242,20 @@ mod tests {
         assert!(m.ends_with("include!(\"mod.ext.rs\");\n"), "{m}");
         let u = &generated.files[&PathBuf::from("src/application/service/user_service.rs")];
         assert!(u.contains("#[path = \"user_service.ext.rs\"]\nmod user_service_ext;\npub use user_service_ext::*;"), "{u}");
+    }
+
+    #[test]
+    fn an_extension_of_impl_blocks_only_is_attached_without_a_glob_re_export() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("src/domain/entity");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("message.ext.rs"), "use super::Message;\n\nimpl Message {\n    pub fn is_read(&self) -> bool { true }\n}\n").unwrap();
+        let mut generated = GeneratedOutput::new();
+        generated.add_file(PathBuf::from("src/domain/entity/message.rs"), "pub struct Message;\n");
+        weave_extensions(&mut generated, root.path(), &GlobSetBuilder::new().build().unwrap());
+        let m = &generated.files[&PathBuf::from("src/domain/entity/message.rs")];
+        assert!(m.contains("#[path = \"message.ext.rs\"]\nmod message_ext;\n"), "{m}");
+        assert!(!m.contains("pub use message_ext::*;"), "an impl-only extension exports nothing: {m}");
     }
 
     #[test]
