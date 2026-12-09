@@ -795,6 +795,10 @@ impl Generator for RepositoryGenerator {
             )
             .unwrap();
             writeln!(repo_mod).unwrap();
+            // The domain entities' row and enum mappings and clock-reading constructors
+            // (written by the rust target): infrastructure, so the domain does no IO.
+            writeln!(repo_mod, "mod entity_io;").unwrap();
+            writeln!(repo_mod).unwrap();
 
             if self.group_by_domain {
                 // For grouped structure, parent mod.rs declares subdirectories
