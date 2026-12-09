@@ -411,6 +411,48 @@ impl GraphqlGenerator {
         }
     }
 
+    /// The `crate::domain::entity` names an entity's resolver file uses, sorted and
+    /// braced when more than one: the entity, its typed id when the service takes one,
+    /// and every custom type an input field parses into (an enum or value object).
+    fn entity_import_list(
+        model: &Model,
+        use_typed_id: bool,
+        enum_map: &HashMap<String, String>,
+    ) -> String {
+        fn custom_names(
+            type_ref: &TypeRef,
+            out: &mut Vec<String>,
+            enum_map: &HashMap<String, String>,
+        ) {
+            match type_ref {
+                TypeRef::Custom(name) => {
+                    out.push(GraphqlGenerator::resolve_custom_type(name, enum_map));
+                }
+                TypeRef::Optional(inner) | TypeRef::Array(inner) => {
+                    custom_names(inner, out, enum_map);
+                }
+                _ => {}
+            }
+        }
+        let mut names = vec![model.name.clone()];
+        if use_typed_id {
+            names.push(format!("{}Id", model.name));
+        }
+        for field in model
+            .fields
+            .iter()
+            .filter(|f| !Self::is_system_field(&f.name))
+        {
+            custom_names(&field.type_ref, &mut names, enum_map);
+        }
+        names.sort();
+        names.dedup();
+        match names.as_slice() {
+            [one] => one.clone(),
+            many => format!("{{{}}}", many.join(", ")),
+        }
+    }
+
     /// Generate per-entity GraphQL file
     fn generate_entity_graphql(
         &self,
@@ -437,9 +479,14 @@ impl GraphqlGenerator {
         .unwrap();
         writeln!(output).unwrap();
 
-        // Imports
+        // Imports: each name the file uses, by name. A glob import is flagged by
+        // `clippy::wildcard_imports` and lets a new item in either module shadow a name.
         writeln!(output, "use std::sync::Arc;").unwrap();
-        writeln!(output, "use async_graphql::*;").unwrap();
+        writeln!(
+            output,
+            "use async_graphql::{{Context, Error, InputObject, Object, Result, SimpleObject}};"
+        )
+        .unwrap();
         writeln!(output).unwrap();
         writeln!(
             output,
@@ -447,7 +494,12 @@ impl GraphqlGenerator {
             model_name
         )
         .unwrap();
-        writeln!(output, "use crate::domain::entity::*;").unwrap();
+        writeln!(
+            output,
+            "use crate::domain::entity::{};",
+            Self::entity_import_list(model, use_typed_id, &enum_map)
+        )
+        .unwrap();
         writeln!(output).unwrap();
 
         // ============================================================
@@ -1250,11 +1302,12 @@ impl GraphqlGenerator {
         writeln!(output, "//! a shared app-level schema.").unwrap();
         writeln!(output).unwrap();
 
-        // Imports
-        output.push_str("#[allow(unused_imports, reason = \"every schema module starts from the same imports, and not every module uses all of them\")]\n");
-        writeln!(output).unwrap();
-        writeln!(output, "use std::sync::Arc;").unwrap();
-        writeln!(output, "use async_graphql::*;").unwrap();
+        // Imports: the async-graphql items the composition below uses, by name.
+        writeln!(
+            output,
+            "use async_graphql::{{EmptySubscription, MergedObject, ObjectType, Schema, SchemaBuilder, SubscriptionType}};"
+        )
+        .unwrap();
         writeln!(output).unwrap();
 
         // Import query/mutation types
@@ -1268,16 +1321,8 @@ impl GraphqlGenerator {
         }
         writeln!(output).unwrap();
 
-        // Import service types
-        for model in models {
-            writeln!(
-                output,
-                "use crate::application::service::{}Service;",
-                model.name
-            )
-            .unwrap();
-        }
-        writeln!(output).unwrap();
+        // No service imports: the services reach the schema as values (`.data(...)`), so
+        // their types are never named here and an import of them would be unused.
 
         if needs_groups {
             // Split into sub-groups to avoid compiler recursion overflow
@@ -1474,5 +1519,114 @@ impl Generator for GraphqlGenerator {
 
     fn name(&self) -> &'static str {
         "graphql"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::{Field, ModuleSchema};
+
+    fn schema() -> ResolvedSchema {
+        let field = |name: &str, type_ref: TypeRef| Field {
+            name: name.into(),
+            type_ref,
+            ..Default::default()
+        };
+        let mut schema = ModuleSchema::new("shop");
+        schema.models.push(Model {
+            name: "Order".into(),
+            collection: Some("orders".into()),
+            fields: vec![
+                field("id", TypeRef::Primitive(PrimitiveType::Uuid)),
+                field("status", TypeRef::Custom("OrderStatus".into())),
+                field(
+                    "channel",
+                    TypeRef::Optional(Box::new(TypeRef::Custom("SalesChannel".into()))),
+                ),
+                field(
+                    "tags",
+                    TypeRef::Array(Box::new(TypeRef::Custom("OrderTag".into()))),
+                ),
+                field("note", TypeRef::Primitive(PrimitiveType::String)),
+            ],
+            ..Default::default()
+        });
+        ResolvedSchema { schema }
+    }
+
+    fn file(out: &GeneratedOutput, path: &str) -> String {
+        out.files[&PathBuf::from(path)].clone()
+    }
+
+    /// The resolver and server files import every name by name: a glob import fails
+    /// `clippy::wildcard_imports` in the consumer's pedantic gate.
+    #[test]
+    fn emitted_files_import_by_name_not_by_glob() {
+        let out = GraphqlGenerator::new().generate(&schema()).unwrap();
+        for path in [
+            "src/presentation/graphql/order_graphql.rs",
+            "src/presentation/graphql/server.rs",
+        ] {
+            let text = file(&out, path);
+            let globs: Vec<&str> = text
+                .lines()
+                .filter(|l| l.trim_start().starts_with("use ") && l.contains("::*"))
+                .collect();
+            assert!(globs.is_empty(), "{path}: {globs:?}");
+        }
+
+        let entity = file(&out, "src/presentation/graphql/order_graphql.rs");
+        assert!(
+            entity.contains(
+                "use async_graphql::{Context, Error, InputObject, Object, Result, SimpleObject};"
+            ),
+            "{entity}"
+        );
+        // The entity and each custom type an input parses into, wherever it is wrapped.
+        assert!(
+            entity.contains(
+                "use crate::domain::entity::{Order, OrderStatus, OrderTag, SalesChannel};"
+            ),
+            "{entity}"
+        );
+
+        let server = file(&out, "src/presentation/graphql/server.rs");
+        assert!(
+            server.contains(
+                "use async_graphql::{EmptySubscription, MergedObject, ObjectType, Schema, SchemaBuilder, SubscriptionType};"
+            ),
+            "{server}"
+        );
+        // Nothing in the composition names `Arc` or a service type, so neither is imported.
+        assert!(!server.contains("use std::sync::Arc;"), "{server}");
+        assert!(
+            !server.contains("use crate::application::service::"),
+            "{server}"
+        );
+        assert!(!server.contains("allow(unused_imports"), "{server}");
+    }
+
+    /// A model with no custom-typed input imports the entity alone, without braces.
+    #[test]
+    fn a_model_without_custom_inputs_imports_only_itself() {
+        let mut schema = ModuleSchema::new("shop");
+        schema.models.push(Model {
+            name: "Note".into(),
+            fields: vec![Field {
+                name: "body".into(),
+                type_ref: TypeRef::Primitive(PrimitiveType::String),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let out = GraphqlGenerator::new()
+            .generate(&ResolvedSchema { schema })
+            .unwrap();
+        let entity = file(&out, "src/presentation/graphql/note_graphql.rs");
+        assert!(
+            entity.contains("use crate::domain::entity::Note;"),
+            "{entity}"
+        );
     }
 }

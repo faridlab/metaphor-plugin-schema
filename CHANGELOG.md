@@ -7,6 +7,19 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Fixed
+
+- **No orphan `src/handlers/custom.rs`.** The `handlers-module` target wrote a custom-handlers stub that the
+  `src/handlers/mod.rs` from `app-state` never declared, so no build compiled it. The target now writes no file
+  (the name is still accepted). A `custom.rs` an earlier run left is marked "Safe to edit", so it stays on disk.
+- **Generated GraphQL code imports by name.** The per-entity resolver files and both `server.rs` compositions
+  (the `graphql` and `module` targets) imported `async_graphql::*` and `crate::domain::entity::*`, which
+  `clippy::wildcard_imports` flags. They now name each item they use; `server.rs` also drops its unused `Arc`
+  and service imports, and the `#[allow(unused_imports)]` that covered them.
+- **Regression test for a model turning `@audited`.** Its handler re-export gains `create_<m>_history_route`;
+  the merge must not carry the old group into the CUSTOM block (E0252). Fixed in 0.44.5 by per-path import keys;
+  this test pins it.
+
 ## [0.44.5] - 2026-12-09
 
 ### Added

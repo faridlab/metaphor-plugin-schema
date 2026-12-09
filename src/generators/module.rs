@@ -1067,8 +1067,13 @@ impl ModuleGenerator {
         writeln!(output, "//! a shared app-level schema.").unwrap();
         writeln!(output).unwrap();
 
-        writeln!(output, "use std::sync::Arc;").unwrap();
-        writeln!(output, "use async_graphql::*;").unwrap();
+        // The async-graphql items the composition below uses, by name: a glob import is
+        // flagged by `clippy::wildcard_imports`.
+        writeln!(
+            output,
+            "use async_graphql::{{EmptySubscription, MergedObject, ObjectType, Schema, SchemaBuilder, SubscriptionType}};"
+        )
+        .unwrap();
         writeln!(output).unwrap();
 
         // Import query/mutation types
@@ -1082,16 +1087,8 @@ impl ModuleGenerator {
         }
         writeln!(output).unwrap();
 
-        // Import service types
-        for model in &schema.schema.models {
-            writeln!(
-                output,
-                "use crate::application::service::{}Service;",
-                model.name
-            )
-            .unwrap();
-        }
-        writeln!(output).unwrap();
+        // No service imports: the services reach the schema as values (`.data(...)`), so
+        // their types are never named here and an import of them would be unused.
 
         // Merged Query root. Uses `{Pascal}SchemaQuery` (not `{Pascal}Query`)
         // because when a model named `{Pascal}` exists in the schema, its
@@ -1916,5 +1913,21 @@ mod tests {
         assert_eq!(to_pascal_case("orders"), "Orders");
         assert_eq!(to_pascal_case("user_management"), "UserManagement");
         assert_eq!(to_pascal_case("api_gateway"), "ApiGateway");
+    }
+
+    /// The module's GraphQL composition imports async-graphql by name (a glob fails
+    /// `clippy::wildcard_imports`), and no `Arc` or service type it never names.
+    #[test]
+    fn graphql_composition_imports_by_name() {
+        let out = ModuleGenerator::new().generate_graphql(&create_test_schema()).unwrap();
+        assert!(!out.contains("::*"), "{out}");
+        assert!(
+            out.contains(
+                "use async_graphql::{EmptySubscription, MergedObject, ObjectType, Schema, SchemaBuilder, SubscriptionType};"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("use std::sync::Arc;"), "{out}");
+        assert!(!out.contains("use crate::application::service::"), "{out}");
     }
 }
