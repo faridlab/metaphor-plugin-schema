@@ -124,7 +124,8 @@ impl MobileGenerator {
 
     /// Return true if `target` should be skipped for this specific model.
     ///
-    /// Two checks (in priority order):
+    /// Three checks (in priority order):
+    /// 0. `hand_built: true` — the model is a spec only, every target is skipped
     /// 1. `enabled_generators` whitelist — if non-empty, only listed targets run
     /// 2. `disabled_generators` blacklist — if target appears here, skip it
     pub fn is_disabled_for_model(
@@ -132,6 +133,10 @@ impl MobileGenerator {
         model: &crate::ast::Model,
         target: crate::kotlin::config::GenerationTarget,
     ) -> bool {
+        // A hand-built model is a spec only: no target generates it.
+        if model.hand_built {
+            return true;
+        }
         let target_name = target.as_str();
         // Whitelist: if enabled is set, skip any target NOT in the list
         if !model.enabled_generators.is_empty() {

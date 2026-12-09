@@ -103,31 +103,7 @@ pub(super) fn execute_doctor(module: &str) -> Result<()> {
     // protected, stateless, ...) and only some of them are model-scoped, so
     // searching for known-bad names is strictly less noisy than parsing
     // every reference and trying to filter.
-    let route_names = |snake: &str| {
-        [
-            format!("create_{}_routes", snake),
-            format!("create_{}_read_routes", snake),
-            format!("create_{}_write_routes", snake),
-            format!("create_protected_{}_routes", snake),
-            format!("create_{}_transition_routes", snake),
-        ]
-    };
-    let mut forbidden: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut emitted: HashSet<String> = HashSet::new();
-    for model in &resolved.schema.models {
-        let snake = crate::utils::to_snake_case(&model.name);
-        if !model_skips_target(model, GenerationTarget::Handler) {
-            emitted.extend(route_names(&snake));
-            continue;
-        }
-        for name in route_names(&snake) {
-            forbidden.insert(name, snake.clone());
-        }
-    }
-    // A name a handler-generating model emits is no drift, even when it also spells a skipped
-    // model's routes: `Announcement`'s read half is `create_announcement_read_routes`, which is
-    // also the plain routes name of a model `AnnouncementRead`.
-    forbidden.retain(|name, _| !emitted.contains(name));
+    let forbidden = forbidden_route_names(&resolved.schema.models);
 
     // Compile a single regex with alternation over the forbidden names.
     // Cheap to search per line; avoids re-scanning every line for every name.
@@ -669,6 +645,42 @@ pub(super) fn locate_consumer_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The route-function names a model that emits no handler would have had, each mapped to
+/// its model: a reference to one in the code is drift. A hand-built model's routes are its
+/// hand code's own names, so it contributes none.
+fn forbidden_route_names(models: &[crate::ast::Model]) -> std::collections::HashMap<String, String> {
+    let route_names = |snake: &str| {
+        [
+            format!("create_{}_routes", snake),
+            format!("create_{}_read_routes", snake),
+            format!("create_{}_write_routes", snake),
+            format!("create_protected_{}_routes", snake),
+            format!("create_{}_transition_routes", snake),
+        ]
+    };
+    let mut forbidden: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut emitted: HashSet<String> = HashSet::new();
+    for model in models {
+        // A hand-built model's routes are the hand code's own names, never drift.
+        if model.hand_built {
+            continue;
+        }
+        let snake = crate::utils::to_snake_case(&model.name);
+        if !model_skips_target(model, GenerationTarget::Handler) {
+            emitted.extend(route_names(&snake));
+            continue;
+        }
+        for name in route_names(&snake) {
+            forbidden.insert(name, snake.clone());
+        }
+    }
+    // A name a handler-generating model emits is no drift, even when it also spells a skipped
+    // model's routes: `Announcement`'s read half is `create_announcement_read_routes`, which is
+    // also the plain routes name of a model `AnnouncementRead`.
+    forbidden.retain(|name, _| !emitted.contains(name));
+    forbidden
+}
+
 #[cfg(test)]
 mod index_name_tests {
     use super::*;
@@ -694,5 +706,16 @@ mod index_name_tests {
         assert!(index_name_mismatch(index("module: sapiens\nschema: sapiens\n").path()).is_none());
         assert!(index_name_mismatch(index("module: orders\nschema: \"\"\n").path()).is_none());
         assert!(index_name_mismatch(index("schema: bucket\n").path()).is_none());
+    }
+
+    #[test]
+    fn a_hand_built_models_routes_are_never_drift() {
+        let mut skipped = crate::ast::Model::new("Ledger");
+        skipped.disabled_generators = vec!["handler".into()];
+        let mut hand = crate::ast::Model::new("StoreFollow");
+        hand.hand_built = true;
+        let forbidden = forbidden_route_names(&[skipped, hand]);
+        assert_eq!(forbidden.get("create_ledger_routes").map(String::as_str), Some("ledger"));
+        assert!(!forbidden.contains_key("create_store_follow_routes"), "{forbidden:?}");
     }
 }

@@ -7,6 +7,33 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- **`hand_built: true` marks a model as a spec only.** The model is still parsed, validated and read by
+  `schema rules` and `schema doctor`, but no generation target writes a file, an index line or a wiring line
+  for it: no entity, repository, service, handler, DTO, event, test suite, migration or seed, and no service
+  or route in `lib.rs`, the app state, the route composers or the permission seed. Its hooks and the enums
+  only hand-built models use go with it. Use it for a model whose code and migrations are hand-written: before,
+  a full generation wired a service for such a model that its hand files never provide. Validation refuses
+  `generators:` lists on a hand-built model and a generated model whose field or relation names one. The
+  Kotlin generator skips it too; the webapp generator does not read per-model gating yet.
+
+### Changed
+
+- **A generated repository's `offset()` uses `saturating_mul`**, so a consumer that denies
+  `clippy::arithmetic_side_effects` sees no hit in it (the product of two `u32` widened to `u64` cannot overflow;
+  the value is unchanged).
+
+### Fixed
+
+- **The exports index keeps re-exporting a hand-owned or extended exports file.** `src/exports/mod.rs` wrote
+  `pub use services::*;` only when the generated `services.rs` declared a public item, so a module that owns
+  `src/exports/services.rs` (`user_owned`) or extends it with `services.ext.rs` lost its public query services
+  or failed to compile. The same holds for `types` and `events`.
+- **An impl-only extension file gets no glob re-export.** An item file's `<name>.ext.rs` holding only `impl`
+  blocks was attached with `pub use <name>_ext::*;`, an unused import; the glob is now written only when the
+  extension declares a public item.
+
 ## [0.45.0] - 2026-12-09
 
 ### Changed

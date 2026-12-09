@@ -171,6 +171,14 @@ by default; turn one on with `opt_in: [seeder]`. See [schema-format.md](schema-f
 > the generated `lib.rs`, so the module compiles without dangling
 > references to a transport that wasn't generated.
 
+### Hand-Built Models
+
+A model marked `hand_built: true` is a spec only: every target skips it, so
+no file, `mod.rs` line, `lib.rs` / app-state wiring, route, migration, seed
+or test suite is generated for it, and neither are its hooks or the enums only
+hand-built models use. Its hand code and hand-written migrations own it. See
+[schema-format.md](schema-format.md#generators-configuration).
+
 ---
 
 ## Output Directory Structure

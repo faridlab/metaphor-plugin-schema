@@ -141,7 +141,7 @@ impl RepositoryTraitGenerator {
         writeln!(output, "    pub fn offset(&self) -> u64 {{").unwrap();
         writeln!(
             output,
-            "        u64::from(self.page.saturating_sub(1)) * u64::from(self.per_page)"
+            "        u64::from(self.page.saturating_sub(1)).saturating_mul(u64::from(self.per_page))"
         )
         .unwrap();
         writeln!(output, "    }}").unwrap();
@@ -767,7 +767,9 @@ mod tests {
         let output = RepositoryTraitGenerator::new().generate(&create_test_schema()).unwrap();
         let file = &output.files[&PathBuf::from("src/domain/repositories/user_repository.rs")];
         // Widening goes through `u64::from`, never a lossy-looking `as` cast.
-        assert!(file.contains("u64::from(self.page.saturating_sub(1)) * u64::from(self.per_page)"), "{file}");
+        assert!(file.contains("u64::from(self.page.saturating_sub(1)).saturating_mul(u64::from(self.per_page))"), "{file}");
+        // No bare arithmetic: a consumer's `clippy::arithmetic_side_effects` sees none (NS02).
+        assert!(!file.contains(") * u64::from"), "{file}");
         assert!(file.contains("        u64::from(self.per_page)"), "{file}");
         assert!(!file.contains(" as u64"), "{file}");
         // Every public constructor, accessor and predicate is `#[must_use]`.
