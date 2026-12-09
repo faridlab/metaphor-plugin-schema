@@ -662,15 +662,14 @@ impl ValueObjectGenerator {
         // Convenience constructor for new records
         writeln!(
             output,
-            "    /// Create metadata for a new record (created now)"
+            "    /// Create metadata for a new record, created at `now`"
         )
         .unwrap();
         writeln!(
             output,
-            "    pub fn new_record(created_by: Option<Uuid>) -> Self {{"
+            "    pub fn new_record(created_by: Option<Uuid>, now: DateTime<Utc>) -> Self {{"
         )
         .unwrap();
-        writeln!(output, "        let now = Utc::now();").unwrap();
         writeln!(output, "        Self {{").unwrap();
         writeln!(output, "            created_at: now,").unwrap();
         writeln!(output, "            updated_at: now,").unwrap();
@@ -725,10 +724,10 @@ impl ValueObjectGenerator {
         .unwrap();
         writeln!(
             output,
-            "    pub fn mark_updated(&mut self, updated_by: Option<Uuid>) {{"
+            "    pub fn mark_updated(&mut self, updated_by: Option<Uuid>, now: DateTime<Utc>) {{"
         )
         .unwrap();
-        writeln!(output, "        self.updated_at = Utc::now();").unwrap();
+        writeln!(output, "        self.updated_at = now;").unwrap();
         writeln!(output, "        self.updated_by = updated_by;").unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
@@ -747,10 +746,10 @@ impl ValueObjectGenerator {
         .unwrap();
         writeln!(
             output,
-            "    pub fn mark_deleted(&mut self, deleted_by: Option<Uuid>) {{"
+            "    pub fn mark_deleted(&mut self, deleted_by: Option<Uuid>, now: DateTime<Utc>) {{"
         )
         .unwrap();
-        writeln!(output, "        self.deleted_at = Some(Utc::now());").unwrap();
+        writeln!(output, "        self.deleted_at = Some(now);").unwrap();
         writeln!(output, "        self.deleted_by = deleted_by;").unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
@@ -815,13 +814,12 @@ impl ValueObjectGenerator {
         writeln!(output, "///").unwrap();
         writeln!(output, "/// # Example").unwrap();
         writeln!(output, "/// ```ignore").unwrap();
-        writeln!(output, "/// use chrono::Utc;").unwrap();
         writeln!(output, "/// use uuid::Uuid;").unwrap();
         writeln!(output, "///").unwrap();
         writeln!(output, "/// let user_id = Uuid::new_v4();").unwrap();
         writeln!(output, "/// let metadata = Metadata::builder()").unwrap();
-        writeln!(output, "///     .created_at(Utc::now())").unwrap();
-        writeln!(output, "///     .updated_at(Utc::now())").unwrap();
+        writeln!(output, "///     .created_at(now)").unwrap();
+        writeln!(output, "///     .updated_at(now)").unwrap();
         writeln!(output, "///     .created_by(Some(user_id))").unwrap();
         writeln!(output, "///     .build();").unwrap();
         writeln!(output, "/// ```").unwrap();
@@ -1466,8 +1464,28 @@ impl ValueObjectGenerator {
             writeln!(output).unwrap();
         }
 
-        // Build method
+        // Build method; a time default is filled from the `now` the caller passes in.
+        let stamps = fields
+            .values()
+            .any(|f| self.get_field_default(f).as_deref() == Some("now"));
+        let (build, unchecked, now_param) = if stamps {
+            (
+                "build_at",
+                "build_unchecked_at",
+                ", now: chrono::DateTime<chrono::Utc>",
+            )
+        } else {
+            ("build", "build_unchecked", "")
+        };
         writeln!(output, "    /// Build the `{}` value object", name).unwrap();
+        if stamps {
+            writeln!(output, "    ///").unwrap();
+            writeln!(
+                output,
+                "    /// `now` fills the time defaults no setter gave."
+            )
+            .unwrap();
+        }
         if has_validation {
             writeln!(output, "    ///").unwrap();
             writeln!(
@@ -1478,7 +1496,7 @@ impl ValueObjectGenerator {
         }
         writeln!(
             output,
-            "    pub fn build(self) -> Result<{}, String> {{",
+            "    pub fn {build}(self{now_param}) -> Result<{}, String> {{",
             name
         )
         .unwrap();
@@ -1550,7 +1568,7 @@ impl ValueObjectGenerator {
             .unwrap();
             writeln!(
                 output,
-                "    pub fn build_unchecked(self) -> Result<{}, String> {{",
+                "    pub fn {unchecked}(self{now_param}) -> Result<{}, String> {{",
                 name
             )
             .unwrap();
@@ -1644,7 +1662,9 @@ impl ValueObjectGenerator {
     /// Convert YAML default value to Rust expression
     fn convert_default_value(&self, value: &str) -> String {
         match value.trim() {
-            "now" | "now()" => "chrono::Utc::now()".to_string(),
+            // Value objects are domain code and never read the clock (NS06): the builder takes
+            // the time as `build_at(now)`.
+            "now" | "now()" => "now".to_string(),
             "true" => "true".to_string(),
             "false" => "false".to_string(),
             "{}" => "serde_json::json!({})".to_string(),

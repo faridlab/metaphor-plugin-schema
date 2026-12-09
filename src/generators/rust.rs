@@ -67,6 +67,10 @@ pub(crate) const MAX_CLIPPY_BOOLS: usize = 3;
 /// The most parameters clippy accepts on one function (`too_many_arguments`).
 const MAX_CLIPPY_ARGUMENTS: usize = 7;
 
+/// The argument a generated constructor or builder takes the current time through. Domain code
+/// never reads the clock (NS06): the edge reads it and passes it in.
+const CLOCK_PARAM: &str = "now";
+
 impl RustGenerator {
     pub fn new() -> Self {
         Self
@@ -318,13 +322,36 @@ impl RustGenerator {
         } else if field.type_ref.is_optional() {
             "None".to_string()
         } else {
-            // System timestamp fields use Utc::now(), everything else uses Default::default()
-            // (bool defaults to false, numbers to 0, String to "", etc.)
+            // System timestamp fields take the `now` the caller passes in (domain code never
+            // reads the clock, NS06); everything else uses Default::default() (bool defaults to
+            // false, numbers to 0, String to "", etc.)
             match field.name.as_str() {
-                "created_at" | "updated_at" => "Utc::now()".to_string(),
+                "created_at" | "updated_at" => CLOCK_PARAM.to_string(),
                 _ => default_call(&self.type_to_rust(&field.type_ref)),
             }
         }
+    }
+
+    /// Whether `new()` stamps a system timestamp, and so takes the time as its last argument.
+    fn new_reads_clock(&self, model: &Model) -> bool {
+        model.fields.iter().any(|f| {
+            (self.is_system_field(f, model) || f.type_ref.is_optional())
+                && self.field_default_expr(f, model) == CLOCK_PARAM
+        })
+    }
+
+    /// Whether the builder stamps a time default (a system timestamp or a `@default(now)`
+    /// column), and so builds through `build_at(now)`; `build()` passes the system clock's time
+    /// from the infrastructure edge (`src/infrastructure/persistence/entity_io/`).
+    fn build_reads_clock(&self, model: &Model, schema: &ResolvedSchema) -> bool {
+        model.fields.iter().any(|f| {
+            if self.is_system_field(f, model) {
+                self.field_default_expr(f, model) == CLOCK_PARAM
+            } else {
+                !f.type_ref.is_optional()
+                    && self.builder_field_default_expr(f, schema).as_deref() == Some(CLOCK_PARAM)
+            }
+        })
     }
 
     /// Get the builder default expression for a field's @default attribute.
@@ -342,7 +369,7 @@ impl RustGenerator {
             AttributeValue::Ident(ident) => {
                 match ident.as_str() {
                     "uuid" => Some("Uuid::new_v4()".to_string()),
-                    "now" => Some("Utc::now()".to_string()),
+                    "now" => Some(CLOCK_PARAM.to_string()),
                     "true" => Some("true".to_string()),
                     "false" => Some("false".to_string()),
                     _ => {
@@ -432,7 +459,7 @@ impl RustGenerator {
                 .collect();
 
             // Build parameter list
-            let params: Vec<String> = param_fields
+            let mut params: Vec<String> = param_fields
                 .iter()
                 .map(|f| {
                     let rust_type = self.type_to_rust(&f.type_ref);
@@ -440,8 +467,17 @@ impl RustGenerator {
                     format!("{}: {}", field_name, rust_type)
                 })
                 .collect();
+            let stamps = self.new_reads_clock(model);
+            if stamps {
+                params.push(format!("{CLOCK_PARAM}: DateTime<Utc>"));
+            }
 
             push_line(output, format_args!("    /// Create a new `{}` with required fields", name));
+            if stamps {
+                // The entity is pure domain code: the caller (a service at the edge) reads
+                // the clock and passes the time in.
+                output.push_str("    ///\n    /// `now` stamps its creation and update times.\n");
+            }
             output.push_str("    #[must_use]\n");
             // The signature is public API (one parameter per required column), so these lints
             // cannot be removed; `builder()` is the way to build a wide entity.
@@ -1244,7 +1280,9 @@ impl RustGenerator {
             };
 
             // Doc comment
-            if let Some(default_expr) = self.builder_field_default_expr(field, schema) {
+            if self.builder_field_default_expr(field, schema).as_deref() == Some(CLOCK_PARAM) {
+                push_line(output, format_args!("    /// Set the `{}` field (default: the time `build_at` is given)", field.name));
+            } else if let Some(default_expr) = self.builder_field_default_expr(field, schema) {
                 writeln!(
                     output,
                     "    /// Set the `{}` field (default: `{}`)",
@@ -1270,20 +1308,29 @@ impl RustGenerator {
             writeln!(output).unwrap();
         }
 
-        // build() method
+        // build() method; a builder with a time default builds through build_at(now), and the
+        // clock-reading build() lives at the infrastructure edge.
+        let stamps = self.build_reads_clock(model, schema);
         push_line(output, format_args!("    /// Build the `{}` entity", name));
+        if stamps {
+            output.push_str("    ///\n    /// `now` fills the time defaults no setter gave.\n");
+        }
         writeln!(output, "    ///").unwrap();
         writeln!(
             output,
             "    /// # Errors\n    ///\n    /// Returns `Err` if any required field without a default is missing."
         )
         .unwrap();
-        writeln!(
-            output,
-            "    pub fn build(self) -> Result<{}, String> {{",
-            name
-        )
-        .unwrap();
+        if stamps {
+            push_line(output, format_args!("    pub fn build_at(self, {CLOCK_PARAM}: DateTime<Utc>) -> Result<{name}, String> {{"));
+        } else {
+            writeln!(
+                output,
+                "    pub fn build(self) -> Result<{}, String> {{",
+                name
+            )
+            .unwrap();
+        }
 
         // Phase 1: Validate required fields without @default
         for field in &builder_fields {
@@ -2121,7 +2168,6 @@ impl RustGenerator {
         }
 
         writeln!(output, "use serde::{{Deserialize, Serialize}};").unwrap();
-        writeln!(output, "use sqlx::FromRow;").unwrap();
         if needs_uuid {
             writeln!(output, "use uuid::Uuid;").unwrap();
         }
@@ -2180,12 +2226,10 @@ impl RustGenerator {
 
         writeln!(output).unwrap();
 
-        // Struct derives
-        writeln!(
-            output,
-            "#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]"
-        )
-        .unwrap();
+        // Struct derives. The database row mapping (`sqlx::FromRow`) is infrastructure: it is
+        // generated in `src/infrastructure/persistence/entity_io/`, so the domain type does no
+        // IO and names no database crate (NS06, NS07).
+        writeln!(output, "#[derive(Debug, Clone, Serialize, Deserialize)]").unwrap();
 
         // One struct per table row: the schema declares each flag as a column, so more than
         // three `bool` fields cannot be folded into an enum or a bit set.
@@ -2236,11 +2280,10 @@ impl RustGenerator {
                 .unwrap();
             }
 
-            // Add sqlx(json) and serde(default) attributes for AuditMetadata JSONB deserialization
-            // serde(default) ensures metadata is not required in request bodies (server populates it)
+            // serde(default) ensures metadata is not required in request bodies (server populates
+            // it); the row mapping in entity_io decodes the JSONB column.
             if field.has_attribute("audit_metadata") {
                 writeln!(output, "    #[serde(default)]").unwrap();
-                writeln!(output, "    #[sqlx(json)]").unwrap();
             }
 
             let field_name = escape_rust_keyword(&field.name);
@@ -2472,23 +2515,16 @@ impl RustGenerator {
     fn generate_enum(&self, enum_def: &EnumDef) -> Result<String, GenerateError> {
         let mut output = String::new();
 
-        // Imports - handle conflict when enum name is "Type"
-        let enum_name = &enum_def.name;
-        if enum_name == "Type" {
-            // Use fully qualified path to avoid conflict
-            writeln!(output, "use serde::{{Deserialize, Serialize}};").unwrap();
-            writeln!(output, "use std::str::FromStr;").unwrap();
-        } else {
-            writeln!(output, "use serde::{{Deserialize, Serialize}};").unwrap();
-            writeln!(output, "use sqlx::Type;").unwrap();
-            writeln!(output, "use std::str::FromStr;").unwrap();
-        }
+        // Imports. The PostgreSQL mapping (`sqlx::Type`, `Encode`, `Decode`) is infrastructure,
+        // generated in `src/infrastructure/persistence/entity_io/`.
+        writeln!(output, "use serde::{{Deserialize, Serialize}};").unwrap();
+        writeln!(output, "use std::str::FromStr;").unwrap();
         writeln!(output, "#[cfg(feature = \"openapi\")]").unwrap();
         writeln!(output, "use utoipa::ToSchema;").unwrap();
         writeln!(output).unwrap();
 
         // Convert to PascalCase first (needed for enum)
-        let pascal_enum_name = to_pascal_case(enum_name);
+        let pascal_enum_name = to_pascal_case(&enum_def.name);
         let escaped_enum_name = escape_rust_keyword(&pascal_enum_name);
 
         // The variant marked `@default` becomes the derived `Default`: a hand-written impl that
@@ -2498,10 +2534,9 @@ impl RustGenerator {
             .iter()
             .find(|v| v.attributes.iter().any(|a| a.name == "default"));
 
-        // Enum derives - Type IS a derive macro from sqlx
         writeln!(
             output,
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type{})]",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize{})]",
             if default_variant.is_some() { ", Default" } else { "" }
         )
         .unwrap();
@@ -2511,15 +2546,6 @@ impl RustGenerator {
         )
         .unwrap();
         writeln!(output, "#[serde(rename_all = \"snake_case\")]").unwrap();
-        // The actual PostgreSQL type name: schema-qualified when the enum
-        // declares its schema, so a same-named enum in another module's schema
-        // can never satisfy (or break) sqlx's type check.
-        writeln!(
-            output,
-            "#[sqlx(type_name = \"{}\", rename_all = \"snake_case\")]",
-            enum_def.pg_type_name()
-        )
-        .unwrap();
 
         // Enum - use escaped PascalCase name
         writeln!(output, "pub enum {} {{", escaped_enum_name).unwrap();
@@ -2538,13 +2564,12 @@ impl RustGenerator {
                 writeln!(output, "    /// {}", label).unwrap();
             }
 
-            // serde and sqlx spell `rename_all = "snake_case"` without a break before a digit
+            // serde spells `rename_all = "snake_case"` without a break before a digit
             // (`Moved301` reads `moved301`); a label that has one (`moved_301`, as the SQL type
             // and Display write it) is named on its variant, or it would never round-trip.
             let label = crate::utils::enum_label(&variant.name);
             if serde_snake_case(&variant_name) != label {
                 writeln!(output, "    #[serde(rename = \"{label}\")]").unwrap();
-                writeln!(output, "    #[sqlx(rename = \"{label}\")]").unwrap();
             }
             if default_variant.is_some_and(|d| d.name == variant.name) {
                 output.push_str("    #[default]\n");
@@ -2675,6 +2700,61 @@ fn serde_snake_case(variant: &str) -> String {
     out
 }
 
+impl RustGenerator {
+    /// The files of `src/infrastructure/persistence/entity_io/`: one per model and enum whose
+    /// domain file is generated (a hand-owned one keeps its own mapping), and the clock-reading
+    /// `AuditMetadata` stamps unless the hand owns the entity index that defines it.
+    fn generate_entity_io(&self, schema: &ResolvedSchema, output: &mut GeneratedOutput) {
+        use super::entity_io::{render_audit_metadata, render_enum, render_index, render_model, EnumLabel, RowColumn};
+        let hand = &schema.schema.hand_owned;
+        let dir = "src/infrastructure/persistence/entity_io";
+        let mut modules: Vec<String> = Vec::new();
+        for model in schema.schema.models.iter().filter(|m| !hand.entities.contains(&m.name)) {
+            let columns: Vec<RowColumn> = model
+                .fields
+                .iter()
+                .map(|f| RowColumn {
+                    field: escape_rust_keyword(&f.name),
+                    column: f.name.clone(),
+                    json: f.has_attribute("audit_metadata").then(|| "AuditMetadata".to_string()),
+                })
+                .collect();
+            let clock_build = self.build_reads_clock(model, schema);
+            let module = to_snake_case(&model.name);
+            output.add_file(
+                PathBuf::from(format!("{dir}/{module}.rs")),
+                render_model(&model.name, &columns, clock_build),
+            );
+            modules.push(module);
+        }
+        for enum_def in schema.schema.enums.iter().filter(|e| !hand.entities.contains(&e.name)) {
+            let labels: Vec<EnumLabel> = enum_def
+                .variants
+                .iter()
+                .map(|v| EnumLabel {
+                    variant: to_pascal_case(&v.name),
+                    label: crate::utils::enum_label(&v.name),
+                })
+                .collect();
+            let name = escape_rust_keyword(&to_pascal_case(&enum_def.name));
+            let module = to_snake_case(&enum_def.name);
+            output.add_file(
+                PathBuf::from(format!("{dir}/{module}.rs")),
+                render_enum(&name, &enum_def.pg_type_name(), &labels),
+            );
+            modules.push(module);
+        }
+        if !hand.entity_index {
+            output.add_file(PathBuf::from(format!("{dir}/audit_metadata.rs")), render_audit_metadata());
+            modules.push("audit_metadata".to_string());
+        }
+        modules.sort();
+        modules.dedup();
+        let modules: Vec<String> = modules.iter().map(|m| escape_rust_keyword(m)).collect();
+        output.add_file(PathBuf::from(format!("{dir}/mod.rs")), render_index(&modules));
+    }
+}
+
 impl Generator for RustGenerator {
     fn generate(&self, schema: &ResolvedSchema) -> Result<GeneratedOutput, GenerateError> {
         let mut output = GeneratedOutput::new();
@@ -2697,6 +2777,12 @@ impl Generator for RustGenerator {
                 to_snake_case(&enum_def.name)
             ));
             output.add_file(path, content);
+        }
+
+        // The infrastructure edge: row and enum mappings, clock-reading constructors. The
+        // persistence index declares it, and only a module with models has that index.
+        if !schema.schema.models.is_empty() {
+            self.generate_entity_io(schema, &mut output);
         }
 
         // Generate mod.rs
@@ -2915,63 +3001,46 @@ impl Generator for RustGenerator {
         writeln!(mod_content, "}}").unwrap();
         writeln!(mod_content).unwrap();
         writeln!(mod_content, "impl AuditMetadata {{").unwrap();
-        writeln!(
-            mod_content,
-            "    /// Create new audit metadata with `created_at` set to now"
-        )
-        .unwrap();
-        mod_content.push_str("    #[must_use]\n");
-        writeln!(mod_content, "    pub fn new() -> Self {{").unwrap();
-        writeln!(mod_content, "        Self {{").unwrap();
-        writeln!(mod_content, "            created_at: Some(Utc::now()),").unwrap();
-        mod_content.push_str("            ..Self::default()\n");
-        writeln!(mod_content, "        }}").unwrap();
-        writeln!(mod_content, "    }}").unwrap();
-        writeln!(mod_content).unwrap();
-        writeln!(mod_content, "    /// Create with creator ID").unwrap();
-        mod_content.push_str("    #[must_use]\n");
-        writeln!(
-            mod_content,
-            "    pub fn with_creator(creator_id: Uuid) -> Self {{"
-        )
-        .unwrap();
-        writeln!(mod_content, "        Self {{").unwrap();
-        writeln!(mod_content, "            created_at: Some(Utc::now()),").unwrap();
-        writeln!(mod_content, "            created_by: Some(creator_id),").unwrap();
-        mod_content.push_str("            ..Self::default()\n");
-        writeln!(mod_content, "        }}").unwrap();
-        writeln!(mod_content, "    }}").unwrap();
-        writeln!(mod_content).unwrap();
-        mod_content.push_str("    /// Touch the record (update `updated_at`)\n");
-        writeln!(mod_content, "    pub fn touch(&mut self) {{").unwrap();
-        writeln!(mod_content, "        self.updated_at = Some(Utc::now());").unwrap();
-        writeln!(mod_content, "    }}").unwrap();
-        writeln!(mod_content).unwrap();
-        writeln!(mod_content, "    /// Touch with updater ID").unwrap();
-        writeln!(
-            mod_content,
-            "    pub fn touch_by(&mut self, updater_id: Uuid) {{"
-        )
-        .unwrap();
-        writeln!(mod_content, "        self.updated_at = Some(Utc::now());").unwrap();
-        writeln!(mod_content, "        self.updated_by = Some(updater_id);").unwrap();
-        writeln!(mod_content, "    }}").unwrap();
-        writeln!(mod_content).unwrap();
-        writeln!(mod_content, "    /// Soft delete the record").unwrap();
-        writeln!(mod_content, "    pub fn soft_delete(&mut self) {{").unwrap();
-        writeln!(mod_content, "        self.deleted_at = Some(Utc::now());").unwrap();
-        writeln!(mod_content, "    }}").unwrap();
-        writeln!(mod_content).unwrap();
-        writeln!(mod_content, "    /// Soft delete with deleter ID").unwrap();
-        writeln!(
-            mod_content,
-            "    pub fn soft_delete_by(&mut self, deleter_id: Uuid) {{"
-        )
-        .unwrap();
-        writeln!(mod_content, "        self.deleted_at = Some(Utc::now());").unwrap();
-        writeln!(mod_content, "        self.deleted_by = Some(deleter_id);").unwrap();
-        writeln!(mod_content, "    }}").unwrap();
-        writeln!(mod_content).unwrap();
+        // Every stamp takes the time from the caller: domain code never reads the clock (NS06).
+        // The clock-reading forms (`new()`, `touch()`, ...) live at the infrastructure edge,
+        // `src/infrastructure/persistence/entity_io/audit_metadata.rs`.
+        mod_content.push_str(
+            "    /// Create new audit metadata created at `now`\n\
+             \x20   #[must_use]\n\
+             \x20   pub fn new_at(now: DateTime<Utc>) -> Self {\n\
+             \x20       Self {\n\
+             \x20           created_at: Some(now),\n\
+             \x20           ..Self::default()\n\
+             \x20       }\n\
+             \x20   }\n\n\
+             \x20   /// Create audit metadata created by `creator_id` at `now`\n\
+             \x20   #[must_use]\n\
+             \x20   pub fn with_creator_at(creator_id: Uuid, now: DateTime<Utc>) -> Self {\n\
+             \x20       Self {\n\
+             \x20           created_at: Some(now),\n\
+             \x20           created_by: Some(creator_id),\n\
+             \x20           ..Self::default()\n\
+             \x20       }\n\
+             \x20   }\n\n\
+             \x20   /// Touch the record: it was updated at `now`\n\
+             \x20   pub fn touch_at(&mut self, now: DateTime<Utc>) {\n\
+             \x20       self.updated_at = Some(now);\n\
+             \x20   }\n\n\
+             \x20   /// Touch the record: `updater_id` updated it at `now`\n\
+             \x20   pub fn touch_by_at(&mut self, updater_id: Uuid, now: DateTime<Utc>) {\n\
+             \x20       self.updated_at = Some(now);\n\
+             \x20       self.updated_by = Some(updater_id);\n\
+             \x20   }\n\n\
+             \x20   /// Soft delete the record at `now`\n\
+             \x20   pub fn soft_delete_at(&mut self, now: DateTime<Utc>) {\n\
+             \x20       self.deleted_at = Some(now);\n\
+             \x20   }\n\n\
+             \x20   /// Soft delete the record: `deleter_id` deleted it at `now`\n\
+             \x20   pub fn soft_delete_by_at(&mut self, deleter_id: Uuid, now: DateTime<Utc>) {\n\
+             \x20       self.deleted_at = Some(now);\n\
+             \x20       self.deleted_by = Some(deleter_id);\n\
+             \x20   }\n\n",
+        );
         writeln!(mod_content, "    /// Restore a soft-deleted record").unwrap();
         writeln!(mod_content, "    pub fn restore(&mut self) {{").unwrap();
         writeln!(mod_content, "        self.deleted_at = None;").unwrap();
@@ -3158,6 +3227,100 @@ mod tests {
             .clone()
     }
 
+    /// A model with stamped columns: direct `created_at`/`updated_at`, an audit metadata column, a
+    /// `@default(now)` column and an enum column.
+    fn stamped_session_schema() -> ModuleSchema {
+        let yaml = "models:\n  - name: Visit\n    collection: visits\n    fields:\n      id:\n        type: uuid\n        attributes: [\"@id\"]\n      kind:\n        type: VisitKind\n      seen_at:\n        type: datetime\n        attributes: [\"@default(now)\"]\n      metadata:\n        type: json\n        attributes: [\"@audit_metadata\"]\n      created_at:\n        type: datetime\n      updated_at:\n        type: datetime\n";
+        let mut schema = ModuleSchema::new("visits");
+        schema.models = crate::parser::yaml_parser::parse_model_yaml_str(yaml)
+            .unwrap()
+            .into_models()
+            .unwrap();
+        let variant = |n: &str| crate::ast::EnumVariant { name: n.into(), ..Default::default() };
+        schema.enums.push(EnumDef { name: "VisitKind".into(), variants: vec![variant("walk_in"), variant("booked")], ..Default::default() });
+        schema
+    }
+
+    /// Domain code does no IO (NS06, NS07): no generated file under src/domain names sqlx or
+    /// reads the clock. The row mapping, the enum's PostgreSQL mapping and the clock-reading
+    /// constructors are generated under src/infrastructure instead.
+    #[test]
+    fn the_domain_output_names_no_database_crate_and_reads_no_clock() {
+        let output = RustGenerator::new()
+            .generate(&ResolvedSchema { schema: stamped_session_schema() })
+            .unwrap();
+        for (path, text) in &output.files {
+            if path.starts_with("src/domain") {
+                assert!(!text.contains("sqlx"), "{}: {text}", path.display());
+                assert!(!text.contains("Utc::now"), "{}: {text}", path.display());
+                assert!(!text.contains("FromRow"), "{}: {text}", path.display());
+            }
+        }
+        let io = |name: &str| output.files[&PathBuf::from(format!("src/infrastructure/persistence/entity_io/{name}"))].clone();
+        let visit = io("visit.rs");
+        assert!(visit.contains("impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Visit {"), "{visit}");
+        assert!(visit.contains("kind: row.try_get(\"kind\")?,"), "{visit}");
+        assert!(visit.contains("metadata: row.try_get::<sqlx::types::Json<AuditMetadata>, _>(\"metadata\")?.0,"), "{visit}");
+        assert!(visit.contains("self.build_at(chrono::Utc::now())"), "{visit}");
+        let kind = io("visit_kind.rs");
+        assert!(kind.contains("impl<'r> sqlx::Decode<'r, sqlx::Postgres> for VisitKind {"), "{kind}");
+        assert!(kind.contains("impl sqlx::postgres::PgHasArrayType for VisitKind {"), "{kind}");
+        let index = io("mod.rs");
+        for m in ["mod audit_metadata;", "mod visit;", "mod visit_kind;"] {
+            assert!(index.contains(m), "{index}");
+        }
+        assert!(io("audit_metadata.rs").contains("self.touch_at(Utc::now());"));
+    }
+
+    /// The constructor and the builder take the time they stamp: `new(.., now)` and
+    /// `build_at(now)`; `build()` stays, at the edge, for the callers that have no time.
+    #[test]
+    fn a_stamped_entity_takes_the_time_from_its_caller() {
+        let output = RustGenerator::new()
+            .generate(&ResolvedSchema { schema: stamped_session_schema() })
+            .unwrap();
+        let entity = &output.files[&PathBuf::from("src/domain/entity/visit.rs")];
+        assert!(entity.contains("pub fn new(kind: VisitKind, seen_at: DateTime<Utc>, now: DateTime<Utc>) -> Self {"), "{entity}");
+        assert!(entity.contains("            created_at: now,"), "{entity}");
+        assert!(entity.contains("pub fn build_at(self, now: DateTime<Utc>) -> Result<Visit, String> {"), "{entity}");
+        assert!(entity.contains("seen_at: self.seen_at.unwrap_or(now),"), "{entity}");
+        assert!(!entity.contains("pub fn build(self)"), "{entity}");
+        let index = &output.files[&PathBuf::from("src/domain/entity/mod.rs")];
+        assert!(index.contains("pub fn touch_at(&mut self, now: DateTime<Utc>) {"), "{index}");
+    }
+
+    /// An entity without a time default keeps its plain `build()` in the domain and gets no
+    /// clock edge.
+    #[test]
+    fn an_entity_without_a_time_default_builds_in_the_domain() {
+        let mut model = Model::new("Tag");
+        model.fields = vec![
+            Field { name: "id".into(), type_ref: TypeRef::Primitive(PrimitiveType::Uuid), attributes: vec![Attribute::new("id")], ..Default::default() },
+            Field { name: "label".into(), type_ref: TypeRef::Primitive(PrimitiveType::String), ..Default::default() },
+        ];
+        let entity = generate_entity_file(model.clone(), "src/domain/entity/tag.rs");
+        assert!(entity.contains("pub fn build(self) -> Result<Tag, String> {"), "{entity}");
+        let io = generate_entity_file(model, "src/infrastructure/persistence/entity_io/tag.rs");
+        assert!(!io.contains("Builder"), "{io}");
+    }
+
+    /// A hand-owned entity, enum or entity index keeps its own mapping and stamps: the edge
+    /// would otherwise implement `FromRow` twice or call `*_at` methods the hand never wrote.
+    #[test]
+    fn a_hand_owned_entity_file_gets_no_generated_mapping() {
+        let mut schema = stamped_session_schema();
+        schema.hand_owned.entities.insert("Visit".into());
+        schema.hand_owned.entities.insert("VisitKind".into());
+        schema.hand_owned.entity_index = true;
+        let output = RustGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
+        let dir = PathBuf::from("src/infrastructure/persistence/entity_io");
+        assert!(!output.files.contains_key(&dir.join("visit.rs")));
+        assert!(!output.files.contains_key(&dir.join("visit_kind.rs")));
+        assert!(!output.files.contains_key(&dir.join("audit_metadata.rs")));
+        let index = &output.files[&dir.join("mod.rs")];
+        assert!(!index.contains("mod "), "{index}");
+    }
+
     #[test]
     fn a_list_field_defaulting_to_an_empty_array_builds_an_empty_vec() {
         let mut model = Model::new("Menu");
@@ -3180,9 +3343,13 @@ mod tests {
         let mut schema = ModuleSchema::new("test");
         let variant = |n: &str| crate::ast::EnumVariant { name: n.into(), ..Default::default() };
         schema.enums.push(EnumDef { name: "RedirectType".into(), variants: vec![variant("moved_301"), variant("temporary")], ..Default::default() });
+        schema.models.push(Model::new("Redirect"));
         let output = RustGenerator::new().generate(&ResolvedSchema { schema }).unwrap();
         let file = &output.files[&PathBuf::from("src/domain/entity/redirect_type.rs")];
-        assert!(file.contains("    #[serde(rename = \"moved_301\")]\n    #[sqlx(rename = \"moved_301\")]\n    Moved301,"), "{file}");
+        assert!(file.contains("    #[serde(rename = \"moved_301\")]\n    Moved301,"), "{file}");
+        let io = &output.files[&PathBuf::from("src/infrastructure/persistence/entity_io/redirect_type.rs")];
+        assert!(io.contains("\"moved_301\" => Ok(Self::Moved301),"), "{io}");
+        assert!(io.contains("RedirectType::Moved301 => \"moved_301\","), "{io}");
         assert!(file.contains("    Temporary,") && !file.contains("rename = \"temporary\""), "a label serde spells right needs no rename");
         assert_eq!(serde_snake_case("Moved301"), "moved301");
     }
@@ -3704,19 +3871,21 @@ mod tests {
         scoped.schema = Some("project".to_string());
         module_schema.enums.push(scoped);
         module_schema.enums.push(crate::ast::EnumDef::new("ProjectType"));
+        module_schema.models.push(Model::new("Task"));
         let schema = ResolvedSchema { schema: module_schema };
 
         let output = RustGenerator::new().generate(&schema).unwrap();
-        let task = &output.files[&PathBuf::from("src/domain/entity/task_status.rs")];
-        let kind = &output.files[&PathBuf::from("src/domain/entity/project_type.rs")];
+        let io = "src/infrastructure/persistence/entity_io";
+        let task = &output.files[&PathBuf::from(format!("{io}/task_status.rs"))];
+        let kind = &output.files[&PathBuf::from(format!("{io}/project_type.rs"))];
 
         assert!(
-            task.contains(r#"#[sqlx(type_name = "project.task_status""#),
+            task.contains(r#"PgTypeInfo::with_name("project.task_status")"#),
             "an enum declaring its schema must name its type with it:\n{}",
             task
         );
         assert!(
-            kind.contains(r#"#[sqlx(type_name = "project_type""#),
+            kind.contains(r#"PgTypeInfo::with_name("project_type")"#),
             "an enum without a schema keeps the bare name:\n{}",
             kind
         );
@@ -3848,13 +4017,13 @@ mod tests {
     }
 
     /// The `@default` variant is the derived `Default`: a hand-written impl returning one unit
-    /// variant is clippy's `derivable_impls`. The enum's serde and sqlx names are untouched.
+    /// variant is clippy's `derivable_impls`. The enum's serde names are untouched.
     #[test]
     fn an_enum_default_variant_is_derived_not_hand_written() {
         let files = wide_account_files();
         let kind = &files["src/domain/entity/account_kind.rs"];
         assert!(
-            kind.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type, Default)]"),
+            kind.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]"),
             "{kind}"
         );
         assert!(kind.contains("    #[default]\n    Asset,\n    Liability,"), "{kind}");

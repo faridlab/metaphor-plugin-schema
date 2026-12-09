@@ -1261,6 +1261,7 @@ impl Generator for DtoGenerator {
         // Generate DTO file for each model
         for model in &schema.schema.models {
             let content = self.generate_dto_file(model, &born_values(&schema.schema, model), &schema.schema.enums)?;
+            let content = super::imports::prune_unused_imports(&content);
             let file_name = format!("{}_dto.rs", to_snake_case(&model.name));
             let path = build_generated_path(
                 "src/presentation/dto",

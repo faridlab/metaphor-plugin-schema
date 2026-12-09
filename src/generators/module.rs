@@ -77,15 +77,10 @@ impl ModuleGenerator {
         // (e.g. linked by integration tests). The user-owned main.rs sets this; the
         // lib crate needs its own copy. See KNOWN_ISSUES.md RUST-GEN-001.
         writeln!(output, "#![recursion_limit = \"1024\"]").unwrap();
-        // Each per-file generator emits a uniform import block; not every file uses
-        // every import. Suppress import-level noise crate-wide rather than teaching each
-        // generator to prune. Real unused imports in hand-written CUSTOM / *_custom.rs are
-        // still surfaced by clippy in review.
-        writeln!(
-            output,
-            "#![allow(unused_imports, reason = \"every generated file starts from the same import block, and not every file uses every import\")]"
-        )
-        .unwrap();
+        // Unsafe code is forbidden by default (NS05). No crate-wide allow: an import a file
+        // may not use carries its own reasoned allow at the `use` item, so a real unused
+        // import anywhere else, hand code included, still warns.
+        writeln!(output, "#![forbid(unsafe_code)]").unwrap();
         writeln!(output).unwrap();
 
         // Module declarations
@@ -1242,6 +1237,11 @@ impl ModuleGenerator {
         writeln!(output, "// Re-export commonly used types").unwrap();
         if !schema.schema.models.is_empty() {
             writeln!(output, "pub use repositories::*;").unwrap();
+            writeln!(
+                output,
+                "#[allow(unused_imports, reason = \"the hand-written domain services mounted in services/mod.rs may export nothing\")]"
+            )
+            .unwrap();
             writeln!(output, "pub use services::*;").unwrap();
         }
         // Only re-export value_objects when the module was actually declared (DDD value objects exist).
@@ -1535,7 +1535,8 @@ mod tests {
         for line in lib.lines().filter(|l| l.contains("allow(")) {
             assert!(line.contains("reason = "), "an allow without a reason: {line}");
         }
-        assert!(lib.contains("#![allow(unused_imports, reason = "), "{lib}");
+        assert!(!lib.contains("#![allow("), "no crate-wide allow: {lib}");
+        assert!(lib.contains("#![forbid(unsafe_code)]"), "{lib}");
         // The service fields share a suffix on purpose.
         let at = lib.find("pub struct OrdersModule {").expect("module struct");
         assert!(lib[..at].trim_end().ends_with("reason = \"each field is named after the service it holds\")]"), "{lib}");

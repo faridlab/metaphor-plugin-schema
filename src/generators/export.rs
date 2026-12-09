@@ -134,9 +134,16 @@ impl ExportGenerator {
         writeln!(output).unwrap();
 
         writeln!(output, "// Re-export all public types").unwrap();
-        writeln!(output, "pub use types::*;").unwrap();
-        writeln!(output, "pub use services::*;").unwrap();
-        writeln!(output, "pub use events::*;").unwrap();
+        // A file with no public item re-exports nothing: its glob would be an unused import.
+        for (module, content) in [
+            ("types", self.generate_types(schema)),
+            ("services", self.generate_services(schema)),
+            ("events", self.generate_events(schema)),
+        ] {
+            if content.lines().any(|l| l.starts_with("pub ")) {
+                writeln!(output, "pub use {module}::*;").unwrap();
+            }
+        }
         writeln!(output).unwrap();
 
         // Export summary
@@ -660,7 +667,7 @@ impl Generator for ExportGenerator {
         // Generate public types
         output.add_file(
             PathBuf::from("src/exports/types.rs"),
-            self.generate_types(schema),
+            super::imports::prune_unused_imports(&self.generate_types(schema)),
         );
 
         // Generate public services
@@ -758,7 +765,7 @@ mod tests {
         let output = ExportGenerator::new().generate(&schema).unwrap();
         let types = &output.files[&PathBuf::from("src/exports/types.rs")];
         assert!(
-            types.contains("use crate::domain::entity::{UserKind};"),
+            types.contains("use crate::domain::entity::UserKind;"),
             "{types}"
         );
         assert!(!types.contains("::*;"), "{types}");

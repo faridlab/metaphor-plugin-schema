@@ -26,7 +26,11 @@ pub(super) struct LoadedSchema {
 /// The models whose per-model file of each layer matches a `user_owned` glob. A layer's file
 /// sits at `<dir>/<model><suffix>.rs`, or at `<dir>/<model>/<model><suffix>.rs` when the layer
 /// groups each model in a folder of its own; either path makes the model hand-owned there.
-fn hand_owned_files(models: &[Model], user_owned: &globset::GlobSet) -> HandOwnedFiles {
+fn hand_owned_files(
+    models: &[Model],
+    enums: &[crate::ast::EnumDef],
+    user_owned: &globset::GlobSet,
+) -> HandOwnedFiles {
     let owned = |dir: &str, suffix: &str| {
         models
             .iter()
@@ -44,7 +48,52 @@ fn hand_owned_files(models: &[Model], user_owned: &globset::GlobSet) -> HandOwne
         repositories: owned("src/infrastructure/persistence", "_repository"),
         handlers: owned("src/presentation/http", "_handler"),
         dtos: owned("src/presentation/dto", "_dto"),
+        entities: models
+            .iter()
+            .map(|m| m.name.as_str())
+            .chain(enums.iter().map(|e| e.name.as_str()))
+            .filter(|name| {
+                let snake = crate::utils::to_snake_case(name);
+                user_owned.is_match(format!("src/domain/entity/{snake}.rs"))
+            })
+            .map(str::to_string)
+            .collect(),
+        entity_index: user_owned.is_match("src/domain/entity/mod.rs"),
     }
+}
+
+/// The models and enums a hand-owned `src/domain/entity/mod.rs` does not declare by their
+/// generated file name. Their generated domain file is never compiled (a hand file under another
+/// name stands in, with its own database mapping), so no row or enum mapping is generated for
+/// them either: it would implement the same traits twice.
+fn undeclared_entities(
+    models: &[Model],
+    enums: &[crate::ast::EnumDef],
+    index: &str,
+) -> Vec<String> {
+    let declared: std::collections::HashSet<&str> = index
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let rest = line
+                .strip_prefix("pub(crate) ")
+                .or_else(|| line.strip_prefix("pub "))
+                .unwrap_or(line);
+            let name = rest
+                .strip_prefix("mod ")?
+                .trim_end()
+                .strip_suffix(';')?
+                .trim();
+            Some(name.strip_prefix("r#").unwrap_or(name))
+        })
+        .collect();
+    models
+        .iter()
+        .map(|m| m.name.as_str())
+        .chain(enums.iter().map(|e| e.name.as_str()))
+        .filter(|name| !declared.contains(crate::utils::to_snake_case(name).as_str()))
+        .map(str::to_string)
+        .collect()
 }
 
 pub(super) fn load_and_resolve(
@@ -66,7 +115,19 @@ pub(super) fn load_and_resolve(
     if let Some(root) = schema_path.parent() {
         module_schema.extension_files = crate::generators::extension_files_in(root);
         if let Ok(user_owned) = super::super::manifest::load_user_owned_globs(root) {
-            module_schema.hand_owned = hand_owned_files(&module_schema.models, &user_owned);
+            module_schema.hand_owned =
+                hand_owned_files(&module_schema.models, &module_schema.enums, &user_owned);
+            if module_schema.hand_owned.entity_index {
+                // No index file on disk declares nothing, so nothing is generated for it either.
+                let index = match std::fs::read_to_string(root.join("src/domain/entity/mod.rs")) {
+                    Ok(index) => index,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => return Err(e.into()),
+                };
+                let undeclared =
+                    undeclared_entities(&module_schema.models, &module_schema.enums, &index);
+                module_schema.hand_owned.entities.extend(undeclared);
+            }
         }
         module_schema.crud_mount = super::super::manifest::load_crud_mount(root)?;
     }
@@ -275,13 +336,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
             root.path().join("metaphor.codegen.yaml"),
-            "user_owned:\n  - \"src/domain/repositories/store_profile_repository.rs\"\n  - \"src/infrastructure/persistence/store_profile/store_profile_repository.rs\"\n  - \"src/presentation/http/store_profile_handler.rs\"\n  - \"src/application/service/order_service.rs\"\n",
+            "user_owned:\n  - \"src/domain/repositories/store_profile_repository.rs\"\n  - \"src/infrastructure/persistence/store_profile/store_profile_repository.rs\"\n  - \"src/presentation/http/store_profile_handler.rs\"\n  - \"src/application/service/order_service.rs\"\n  - \"src/domain/entity/order.rs\"\n  - \"src/domain/entity/order_status.rs\"\n",
         )
         .unwrap();
         let user_owned = super::super::super::manifest::load_user_owned_globs(root.path()).unwrap();
         let models = [Model::new("StoreProfile"), Model::new("Order")];
 
-        let owned = hand_owned_files(&models, &user_owned);
+        let enums = [
+            crate::ast::EnumDef::new("OrderStatus"),
+            crate::ast::EnumDef::new("Gender"),
+        ];
+
+        let owned = hand_owned_files(&models, &enums, &user_owned);
 
         let only = |name: &str| std::collections::BTreeSet::from([name.to_string()]);
         assert_eq!(owned.repository_traits, only("StoreProfile"));
@@ -289,6 +355,27 @@ mod tests {
         assert_eq!(owned.handlers, only("StoreProfile"));
         assert_eq!(owned.services, only("Order"));
         assert!(owned.dtos.is_empty());
+        assert_eq!(
+            owned.entities,
+            std::collections::BTreeSet::from(["Order".to_string(), "OrderStatus".to_string()])
+        );
+    }
+
+    /// Under a hand-owned entity index, a model or enum the index does not declare by its
+    /// generated name is hand-owned: a hand file under another name (`oauth_provider_status.rs`
+    /// for `OAuthProviderStatus`) stands in and keeps its own database mapping.
+    #[test]
+    fn a_hand_owned_entity_index_decides_which_types_are_generated() {
+        let index = "pub mod user;\npub(crate) mod gender;\npub mod oauth_provider_status;\n";
+        let models = [Model::new("User"), Model::new("Session")];
+        let enums = [
+            crate::ast::EnumDef::new("Gender"),
+            crate::ast::EnumDef::new("OAuthProviderStatus"),
+        ];
+        assert_eq!(
+            undeclared_entities(&models, &enums, index),
+            vec!["Session".to_string(), "OAuthProviderStatus".to_string()]
+        );
     }
 
     /// A `--models` run keeps the enums of the selected models' own files and the enums those

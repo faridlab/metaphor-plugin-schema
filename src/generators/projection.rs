@@ -758,7 +758,13 @@ impl ProjectionGenerator {
         writeln!(output, "        }};").unwrap();
         writeln!(
             output,
-            "        let _ = self.process_stored_event(&stored).await?;"
+            "        let processed = self.process_stored_event(&stored).await?;"
+        )
+        .unwrap();
+        // Whether the event applied is reported, not discarded with `let _ =` (NS03).
+        writeln!(
+            output,
+            "        tracing::trace!(target: \"backbone::projection\", processed, \"a stored event reached the projection\");"
         )
         .unwrap();
         writeln!(output, "        Ok(())").unwrap();

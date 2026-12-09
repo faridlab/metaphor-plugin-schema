@@ -410,9 +410,9 @@ fn log_field(name: &str) -> String {
     }
 }
 
-/// Re-read the row after a step changed it, so what follows sees the change.
-const REFRESH_ROW: &str =
-    "let row = &serde_json::to_value(change.subject()).unwrap_or(serde_json::Value::Null);";
+/// Re-read the row after a step changed it, so what follows sees the change. A row that cannot
+/// be read fails the write with a typed error rather than turning into `null` (NS03).
+const REFRESH_ROW: &str = "let row = &serde_json::to_value(change.subject()).map_err(|e| ServiceError::Internal(format!(\"a row could not be read for its triggers: {e}\")))?;";
 
 /// The Rust for one step. `phase` is `Some(Phase::Before)` where the row about to be stored may be
 /// changed; `args` is how a hand method is called (`write, e`, `write, old, e`).
@@ -665,7 +665,6 @@ pub fn hook_code(schema: &ModuleSchema, model: &Model) -> HookCode {
                     .unwrap();
                 }
                 writeln!(fires_code, "            let ctx = EvalCtx {{ actor: write.actor.clone(), at: chrono::Utc::now() }};").unwrap();
-                writeln!(fires_code, "            let _ = &ctx;").unwrap();
                 writeln!(
                     fires_code,
                     "            let aggregate_id = subject.entity_id();"
@@ -676,7 +675,6 @@ pub fn hook_code(schema: &ModuleSchema, model: &Model) -> HookCode {
                     "            let company = write.company_of(row);"
                 )
                 .unwrap();
-                writeln!(fires_code, "            let _ = (&aggregate_id, company);").unwrap();
                 // A hand-fired trigger has no change, so its steps use the subject directly.
                 let block = trigger_block(t, c, name, false, false);
                 writeln!(fires_code, "{}", indent(&block, 12)).unwrap();

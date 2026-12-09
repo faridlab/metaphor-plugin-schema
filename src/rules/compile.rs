@@ -619,12 +619,27 @@ pub fn render_guard(
          \x20       use backbone_core::violation::Violation;\n\
          \x20       use backbone_core::write_guard::{{GuardOutcome, WriteKind}};\n"
     ));
+    // A row the rules cannot read is refused, never waved through (NS03): serialising an
+    // entity fails only on a broken Serialize, and a guard that cannot see the row cannot
+    // vouch for it.
+    if !deletes.is_empty() || !rules.is_empty() || !state_fields.is_empty() {
+        out.push_str(
+            "        let unreadable = |e: &serde_json::Error| GuardOutcome {\n\
+             \x20           refuse: vec![Violation::new(\"\", \"row_unreadable\", format!(\"the row could not be read for its rules: {e}\"))],\n\
+             \x20           shadow: Vec::new(),\n\
+             \x20       };\n",
+        );
+    }
     if !deletes.is_empty() {
         // A delete: count the rows still referencing the row, on the request's own connection.
         out.push_str(
             "        if matches!(ctx.kind, WriteKind::Delete | WriteKind::HardDelete) {\n\
-             \x20           let Some(Ok(old)) = ctx.before.map(serde_json::to_value) else {\n\
+             \x20           let Some(before) = ctx.before else {\n\
              \x20               return GuardOutcome::allow();\n\
+             \x20           };\n\
+             \x20           let old = match serde_json::to_value(before) {\n\
+             \x20               Ok(old) => old,\n\
+             \x20               Err(e) => return unreadable(&e),\n\
              \x20           };\n\
              \x20           let mut refuse = Vec::new();\n\
              \x20           let mut shadow = Vec::new();\n",
@@ -654,15 +669,21 @@ pub fn render_guard(
          \x20       let Some(after) = ctx.after.filter(|_| create || update) else {{\n\
          \x20           return GuardOutcome::allow();\n\
          \x20       }};\n\
-         \x20       let Ok(row) = serde_json::to_value(after) else {{\n\
-         \x20           return GuardOutcome::allow();\n\
+         \x20       let row = match serde_json::to_value(after) {{\n\
+         \x20           Ok(row) => row,\n\
+         \x20           Err(e) => return unreadable(&e),\n\
          \x20       }};\n\
          \x20       let row = &row;\n"
     ));
     // `old` serves the change test of a time rule and the reads of a transition rule; bind
     // only what the rules use, so the generated module stays warning-free.
     if !state_fields.is_empty() || rules.iter().any(|r| r.reads_old || (!r.changed_fields.is_empty() && r.on_update)) {
-        out.push_str("        let old = ctx.before.and_then(|b| serde_json::to_value(b).ok());\n");
+        out.push_str(
+            "        let old = match ctx.before.map(serde_json::to_value).transpose() {\n\
+             \x20           Ok(old) => old,\n\
+             \x20           Err(e) => return unreadable(&e),\n\
+             \x20       };\n",
+        );
     }
     if rules.iter().any(|r| r.reads_old) {
         out.push_str("        let old_row = old.as_ref().unwrap_or(&serde_json::Value::Null);\n");
@@ -1176,10 +1197,27 @@ pub(crate) mod tests {
         assert!(!small.contains("too_many_lines"), "{small}");
     }
 
+    /// A row the guard cannot serialise is refused with `row_unreadable`, never allowed: the
+    /// guard used to wave such a write through (`let Ok(row) = .. else { allow }`) and to read
+    /// an unreadable old row as absent (`.ok()`), so a broken Serialize skipped every rule.
+    #[test]
+    fn a_row_the_guard_cannot_read_is_refused_not_allowed() {
+        let rules = vec![compile("name.length > 0").unwrap()];
+        for guard in [
+            render_guard(&bucket(), &rules, &[], &["status".to_string()]),
+            render_guard(&bucket(), &[], &[], &["status".to_string()]),
+        ] {
+            assert!(!guard.contains(".ok()"), "{guard}");
+            assert!(!guard.contains("let Ok(row)"), "{guard}");
+            assert!(guard.contains("\"row_unreadable\""), "{guard}");
+            assert!(guard.contains("Err(e) => return unreadable(&e),"), "{guard}");
+        }
+    }
+
     #[test]
     fn a_generic_write_moving_a_state_field_is_reported_and_a_verb_is_not() {
         let guard = render_guard(&bucket(), &[], &[], &["status".to_string()]);
-        assert!(guard.contains("let old = ctx.before.and_then(|b| serde_json::to_value(b).ok());"), "{guard}");
+        assert!(guard.contains("let old = match ctx.before.map(serde_json::to_value).transpose() {"), "{guard}");
         assert!(
             guard.contains("if update && ctx.transition.is_none() && r::changed(old.as_ref(), row, &[\"status\"]) {"),
             "{guard}"

@@ -198,6 +198,15 @@ pub struct HandOwnedFiles {
     /// `src/presentation/dto/<model>_dto.rs`
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub dtos: BTreeSet<String>,
+    /// `src/domain/entity/<model or enum>.rs`, by the model's or the enum's schema name. The
+    /// hand file keeps its own database mapping (a `FromRow` or `sqlx::Type` derive), so the
+    /// generated mapping in `src/infrastructure/persistence/entity_io/` skips it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub entities: BTreeSet<String>,
+    /// `src/domain/entity/mod.rs`, whose `AuditMetadata` the hand then owns: the generated
+    /// clock-reading stamps for it are not emitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entity_index: bool,
 }
 
 impl HandOwnedFiles {
@@ -209,6 +218,8 @@ impl HandOwnedFiles {
             && self.repositories.is_empty()
             && self.handlers.is_empty()
             && self.dtos.is_empty()
+            && self.entities.is_empty()
+            && !self.entity_index
     }
 }
 

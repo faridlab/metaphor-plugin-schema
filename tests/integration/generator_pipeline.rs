@@ -624,7 +624,7 @@ models:
     let entity = output
         .files
         .iter()
-        .find(|(path, _)| path.ends_with("probe.rs"))
+        .find(|(path, _)| path.ends_with("domain/entity/probe.rs"))
         .expect("probe entity generated");
     let src = &entity.1;
     for (field, hint) in [
