@@ -20,6 +20,24 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ### Changed
 
+- **A generated repository's `offset()` uses `saturating_mul`**, so a consumer that denies
+  `clippy::arithmetic_side_effects` sees no hit in it (the product of two `u32` widened to `u64` cannot overflow;
+  the value is unchanged).
+
+### Fixed
+
+- **The exports index keeps re-exporting a hand-owned or extended exports file.** `src/exports/mod.rs` wrote
+  `pub use services::*;` only when the generated `services.rs` declared a public item, so a module that owns
+  `src/exports/services.rs` (`user_owned`) or extends it with `services.ext.rs` lost its public query services
+  or failed to compile. The same holds for `types` and `events`.
+- **An impl-only extension file gets no glob re-export.** An item file's `<name>.ext.rs` holding only `impl`
+  blocks was attached with `pub use <name>_ext::*;`, an unused import; the glob is now written only when the
+  extension declares a public item.
+
+## [0.45.0] - 2026-12-09
+
+### Changed
+
 - **Generated domain code does no IO.** Entities no longer derive `sqlx::FromRow` and enums no longer derive
   `sqlx::Type`: the row mapping, each enum's PostgreSQL type (`Type`, `PgHasArrayType`, `Decode`, `Encode`) and
   the clock-reading convenience methods are written to `src/infrastructure/persistence/entity_io/`, declared by
@@ -42,20 +60,10 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
   `Authorization` header explicitly; the test harness reports a failed seed on stderr; a projection traces
   whether a stored event applied instead of `let _ =`; the `let _ = ..` lines that silenced unused bindings
   are gone (the hooks already carry a reasoned allow).
-- **A generated repository's `offset()` uses `saturating_mul`**, so a consumer that denies
-  `clippy::arithmetic_side_effects` sees no hit in it (the product of two `u32` widened to `u64` cannot overflow;
-  the value is unchanged).
 - **Test values take their random suffix from `Uuid::as_fields`**, not `split('-').next().unwrap()`.
 
 ### Fixed
 
-- **The exports index keeps re-exporting a hand-owned or extended exports file.** `src/exports/mod.rs` wrote
-  `pub use services::*;` only when the generated `services.rs` declared a public item, so a module that owns
-  `src/exports/services.rs` (`user_owned`) or extends it with `services.ext.rs` lost its public query services
-  or failed to compile. The same holds for `types` and `events`.
-- **An impl-only extension file gets no glob re-export.** An item file's `<name>.ext.rs` holding only `impl`
-  blocks was attached with `pub use <name>_ext::*;`, an unused import; the glob is now written only when the
-  extension declares a public item.
 - **No orphan `src/handlers/custom.rs`.** The `handlers-module` target wrote a custom-handlers stub that the
   `src/handlers/mod.rs` from `app-state` never declared, so no build compiled it. The target now writes no file
   (the name is still accepted). A `custom.rs` an earlier run left is marked "Safe to edit", so it stays on disk.
