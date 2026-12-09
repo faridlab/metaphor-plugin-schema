@@ -7,6 +7,32 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Changed
+
+- **Generated domain code does no IO.** Entities no longer derive `sqlx::FromRow` and enums no longer derive
+  `sqlx::Type`: the row mapping, each enum's PostgreSQL type (`Type`, `PgHasArrayType`, `Decode`, `Encode`) and
+  the clock-reading convenience methods are written to `src/infrastructure/persistence/entity_io/`, declared by
+  the generated persistence index (`mod entity_io;`). They are trait and inherent impls on the same domain
+  types, so `GenericCrudRepository<Entity>` and hand-written `query_as::<_, Entity>` keep working. A
+  hand-owned entity, enum or `src/domain/entity/mod.rs` keeps its own mapping and gets none generated. A
+  module whose `src/infrastructure/persistence/mod.rs` is hand-owned must add `mod entity_io;` to it.
+- **The domain takes the time instead of reading the clock.** `Entity::new(..)` of an entity with
+  `created_at`/`updated_at` columns takes `now` as its last argument; a builder with a time default builds
+  with `build_at(now)` (its `build()` now lives at the edge and passes `Utc::now()`); `AuditMetadata` gains
+  `new_at`, `with_creator_at`, `touch_at`, `touch_by_at`, `soft_delete_at` and `soft_delete_by_at` (the old
+  names stay, at the edge); value-object builders with a `now` default build with `build_at(now)`, and the
+  `Metadata` value object's `new_record`, `mark_updated` and `mark_deleted` take `now`.
+- **No crate-wide `#![allow(unused_imports)]` in the generated `lib.rs`**, which now opens with
+  `#![forbid(unsafe_code)]`. The integration-test harness carries its `dead_code` allow on each item instead
+  of the whole file.
+- **Swallowed results are handled.** The write guard refuses a row it cannot serialise (`row_unreadable`)
+  instead of allowing the write; trigger and event hooks fail with a typed `ServiceError::Internal` when a row
+  cannot be read, instead of `.ok()` / `unwrap_or(Null)`; the bearer-token middleware matches a non-ASCII
+  `Authorization` header explicitly; the test harness reports a failed seed on stderr; a projection traces
+  whether a stored event applied instead of `let _ =`; the `let _ = ..` lines that silenced unused bindings
+  are gone (the hooks already carry a reasoned allow).
+- **Test values take their random suffix from `Uuid::as_fields`**, not `split('-').next().unwrap()`.
+
 ### Fixed
 
 - **No orphan `src/handlers/custom.rs`.** The `handlers-module` target wrote a custom-handlers stub that the

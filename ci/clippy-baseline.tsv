@@ -86,8 +86,8 @@ clippy::unnecessary_trailing_comma	2
 clippy::unnecessary_wraps	84
 clippy::unnested_or_patterns	24
 clippy::unreadable_literal	12
-clippy::unused_self	199
-clippy::unwrap_used	7864
+clippy::unused_self	198
+clippy::unwrap_used	7815
 clippy::used_underscore_binding	3
 clippy::useless_format	1
 clippy::vec_init_then_push	1
