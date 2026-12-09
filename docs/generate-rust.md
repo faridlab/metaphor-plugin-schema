@@ -106,7 +106,7 @@ Outside a workspace, only step 4 applies.
 |--------|---------|-------------|
 | `app-state` | `app_state`, `appstate` | Application state struct |
 | `routes-composer` | `routes_composer`, `routes` | Routes composition (Axum router) |
-| `handlers-module` | `handlers_module` | Handlers module declarations |
+| `handlers-module` | `handlers_module` | Writes no file: its `src/handlers/custom.rs` stub was never declared by `src/handlers/mod.rs`, so nothing compiled it. The name is still accepted |
 
 ### Meta Target
 
