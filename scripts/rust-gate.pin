@@ -1,0 +1,7 @@
+# The shared Rust gate this repository runs: backbone-framework scripts/rust-gate.py at this commit,
+# with the sha256 of that file. The gate script downloads it once per commit into the git directory
+# and checks the hash on every run. To move to a newer gate, set both lines in one reviewed commit:
+#   commit: git -C <backbone-framework> rev-parse origin/main
+#   sha256: git -C <backbone-framework> show <commit>:scripts/rust-gate.py | shasum -a 256
+commit=0265346badda8a9ef2e095e3c17d363ff92641db
+sha256=57e92d412003865d6e1fd157d1ad38d352b829d1163d13eb51ee33b2b090d878
