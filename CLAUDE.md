@@ -22,5 +22,5 @@ designed ownership, contained unsafe, pure core, structure, naming, reuse, depen
 the CI gate). Full text: [`docs/handbook/rust-rules.md`](https://github.com/faridlab/metaphora/blob/main/docs/handbook/rust-rules.md)
 in metaphora. Cite the code (for example `NS04`) in reviews and commits.
 
-Enforced here: `unsafe_code = "forbid"` in `Cargo.toml` `[lints]` (NS05), and CI runs `cargo test` plus `scripts/lint-ratchet.sh check` (NS12; every `#[allow]` says why).
+Enforced here: `unsafe_code = "forbid"` in `Cargo.toml` `[lints]` (NS05), and CI runs `cargo test` plus `scripts/lint-ratchet.sh check` (NS12; every `#[allow]` says why), a thin wrapper that runs backbone-framework's shared `scripts/rust-gate.py` at the commit `scripts/rust-gate.pin` names and holds `ci/rust-gate.baseline` (findings per folder and lint, unformatted files per folder; counts may only go down; lower it with `scripts/lint-ratchet.sh update`, which refuses a rise).
 <!-- rust-rules:end -->
