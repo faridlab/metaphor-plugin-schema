@@ -17,6 +17,7 @@ mod parse;
 mod permissions_check;
 mod rules;
 mod rustfmt;
+mod spec_guard;
 mod tenancy;
 mod triggers_check;
 mod workflows_check;
@@ -33,6 +34,8 @@ use generate::execute_generate;
 use migration_cmd::{execute_migration, execute_status};
 use parse::execute_parse;
 use rules::execute_rules;
+pub use spec_guard::SpecGuardMode;
+use spec_guard::{execute_spec_guard, SpecGuardArgs};
 use tenancy::execute_tenancy;
 use undeclared::execute_undeclared;
 use validate::execute_validate;
@@ -117,6 +120,52 @@ pub enum SchemaAction {
         /// ratchet half of `schema doctor`, for CI
         #[arg(long, conflicts_with = "update_baseline")]
         check_baseline: bool,
+    },
+
+    /// Hold the crate's tests to its hook files (the spec drift ratchet)
+    ///
+    /// Four lists may only shrink: error codes no test names, rule ids no test names, state
+    /// machines no test loads with `Machine::load(file, entity, field)`, and `enforced_by`
+    /// pointers whose file or symbol is gone. `check` fails on an entry the baseline does not
+    /// hold; `--update` rewrites the baseline; `skeleton` prints ignored test stubs to start
+    /// from; `report` counts the gaps per hook file.
+    SpecGuard {
+        /// What to do
+        #[arg(value_enum, default_value = "check")]
+        mode: SpecGuardMode,
+
+        /// Module name or path to schema directory
+        #[arg(long, default_value = ".")]
+        module: String,
+
+        /// Rewrite the baseline from the current lists (check only)
+        #[arg(long)]
+        update: bool,
+
+        /// Skeleton: a hook file to write stubs for (repeatable)
+        #[arg(long = "hook")]
+        hooks: Vec<String>,
+
+        /// Skeleton: a rule id such as R330 to write a stub for (repeatable)
+        #[arg(long = "rule")]
+        rules: Vec<String>,
+
+        /// Skeleton: only the rules and machines no test covers yet
+        #[arg(long)]
+        missing: bool,
+
+        /// The baseline file, relative to the crate root
+        #[arg(long, default_value = "schema/spec-guard.baseline")]
+        baseline: String,
+
+        /// Update: refuse an entry that is new against this git ref's baseline (for example
+        /// origin/main), unless `BASELINE_RAISE_REASON` is set
+        #[arg(long)]
+        base: Option<String>,
+
+        /// Skeleton: the function a machine stub calls to load the spec
+        #[arg(long, default_value = crate::rules::spec_guard::skeleton::DEFAULT_LOADER)]
+        loader: String,
     },
 
     /// Validate cross-module foreign keys across the whole workspace
@@ -382,6 +431,9 @@ pub fn execute(action: SchemaAction) -> Result<()> {
         SchemaAction::Parse { path, format } => execute_parse(&path, format),
         SchemaAction::Validate { module, warnings } => execute_validate(&module, warnings),
         SchemaAction::ValidateWorkspace => execute_validate_workspace(),
+        SchemaAction::SpecGuard { mode, module, update, hooks, rules, missing, baseline, base, loader } => {
+            execute_spec_guard(&SpecGuardArgs { module, mode, update, hooks, rules, missing, baseline, base, loader })
+        }
         SchemaAction::Rules { module, format, suggest, audit, update_baseline, check_baseline } => {
             execute_rules(&module, format, suggest, audit, update_baseline, check_baseline)
         }

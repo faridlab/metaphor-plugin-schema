@@ -18,6 +18,7 @@ pub mod events;
 pub mod expr;
 pub mod fields;
 pub mod reader;
+pub mod spec_guard;
 pub mod rewrite;
 pub mod trigger_compile;
 pub mod triggers;
