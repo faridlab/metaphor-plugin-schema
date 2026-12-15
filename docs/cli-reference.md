@@ -19,6 +19,7 @@ Complete reference for all `metaphor schema` commands, flags, and options.
 | `metaphor schema changed` | Show which schema files have changed (git-aware) |
 | `metaphor schema status` | Show schema drift between definitions and database |
 | `metaphor schema doctor` | Find hand-written references to handlers the generator won't emit |
+| `metaphor schema spec-guard` | Fail when the hook files declare a code, rule or state machine no test covers, or an `enforced_by` pointer points at nothing ([details](spec-guard.md)) |
 | `metaphor schema fmt` | Format the existing generated Rust files with rustfmt, without regenerating them |
 | `metaphor schema openapi-collect` | Vendor composed modules' generated OpenAPI specs into a consumer app |
 
@@ -546,6 +547,21 @@ metaphor schema status sapiens
 # Check against specific database
 metaphor schema status sapiens --database-url postgres://localhost/mydb
 ```
+
+---
+
+## `metaphor schema spec-guard`
+
+Holds the crate's tests to its hook files: four lists (error codes no test names, rule ids no
+test names, state machines no test loads, `enforced_by` pointers to nothing) kept in a baseline
+that may only shrink. Read-only except with `--update`.
+
+```bash
+metaphor schema spec-guard [check|skeleton|report] [--update] [--base <ref>] \
+    [--hook <file>]... [--rule <id>]... [--missing] [--baseline <file>] [--module <m>] [--loader <path>]
+```
+
+The full rules, the baseline format and the stub format are in [spec-guard.md](spec-guard.md).
 
 ---
 

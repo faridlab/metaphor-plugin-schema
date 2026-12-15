@@ -7,6 +7,20 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-16
+
+### Added
+
+- **`schema spec-guard` holds a crate's tests to its hook files.** Four lists may only shrink: error codes no
+  test names, rule ids no test names, state machines no test loads with `Machine::load(file, entity, field)`,
+  and `enforced_by` pointers whose file is gone or whose symbol the file no longer defines. `check` (the
+  default) fails on an entry the committed baseline (`schema/spec-guard.baseline`, or `--baseline`) does not
+  hold, with a `fix:` and a `see:` line per failure; `--update` rewrites the baseline, and with `--base <ref>`
+  refuses an entry new against that ref unless `BASELINE_RAISE_REASON` is set; `skeleton --hook/--rule
+  [--missing]` prints ignored test stubs that never count as tests until written; `report` counts the gaps per
+  hook file. It reads the hook files with the same parser as `schema rules`, and reads baselines written by
+  the script it replaces. See `docs/spec-guard.md`.
+
 ## [0.45.1] - 2026-12-09
 
 ### Added
