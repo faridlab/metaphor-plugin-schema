@@ -7,6 +7,20 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-17
+
+### Changed
+
+- **Generated HTTP integration tests have no default target.** The suites create, update and delete rows over
+  HTTP, and they used to fall back to `http://127.0.0.1:3000` when `API_BASE_URL` was unset, which is the port a
+  local dev service commonly listens on: a module whose routes that service mounts would have written test rows
+  into it. The harness now reads `API_BASE_URL` through `framework::api_base_url()` with no fallback, and an
+  unset or blank variable fails the run in the preflight with a message saying to point it at a throwaway stack;
+  no request is sent. It is a failure, not an ignored test or a skip: it holds with or without `--ignored`, it
+  is not turned green by `ALLOW_SKIP=1`, and it matches how an unreachable server already reported. A 404 on
+  the preflight (routes not mounted at the server that answered) was already a failure since 0.44.3; a test now
+  pins it. Regenerate a module's suites to pick this up, and set `API_BASE_URL` wherever they run.
+
 ## [0.46.0] - 2026-12-16
 
 ### Added
