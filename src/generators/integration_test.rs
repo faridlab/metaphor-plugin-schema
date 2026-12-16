@@ -181,6 +181,21 @@ impl ApiResponse {
     }
 }
 
+/// Why a run without `API_BASE_URL` fails: the suites create, update and delete rows, so the
+/// target is always named by the caller and never guessed (a guessed local port can be a shared
+/// dev service that would take the test rows).
+pub const MISSING_TARGET_HINT: &str = "API_BASE_URL is not set. These tests create, update and delete rows, so they need an explicit target: set API_BASE_URL to a throwaway stack, never a shared dev or production service";
+
+/// The server every suite sends requests to, read from `API_BASE_URL`. There is no default; an
+/// unset or blank variable is an error the run reports as a failure.
+pub fn api_base_url() -> Result<String, String> {
+    match std::env::var("API_BASE_URL") {
+        Ok(url) if !url.trim().is_empty() => Ok(url.trim().to_string()),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Err(MISSING_TARGET_HINT.to_string()),
+        Err(std::env::VarError::NotUnicode(_)) => Err("API_BASE_URL is not valid UTF-8".to_string()),
+    }
+}
+
 /// The bearer token from `API_TOKEN`, read once per run; an unset or blank variable sends none.
 fn api_token() -> Option<&'static str> {
     static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -281,13 +296,28 @@ impl ApiTest {
 }
 "##;
 
+/// The head of the generated `GenericCrudTest::new`: the target comes from `API_BASE_URL` alone.
+/// A missing one is kept as `target_error` (the preflight fails the run with it) instead of
+/// panicking here or falling back to a local port that may be a shared service.
+const NEW_TARGET: &str = r"        // No default target: the suites write rows, so the caller names the server.
+        let (api_base_url, target_error) = match crate::integration::framework::api_base_url() {
+            Ok(url) => (url, None),
+            Err(reason) => (String::new(), Some(reason)),
+        };
+";
+
 /// The generated `GenericCrudTest::preflight`: one GET on the collection before any case runs.
-/// An unreachable server, a 404 (routes not mounted at that path) and a 401 (no or a bad
-/// `API_TOKEN`) each fail the run with what to change; none of them is a pass or a skip.
-const PREFLIGHT: &str = r#"    /// Fails the run when the collection cannot be reached: no server at `API_BASE_URL`,
-    /// no routes mounted at the path (404), or the request refused for lack of a token (401).
+/// A missing `API_BASE_URL` (no request is sent at all), an unreachable server, a 404 (routes
+/// not mounted at that path) and a 401 (no or a bad `API_TOKEN`) each fail the run with what to
+/// change; none of them is a pass or a skip.
+const PREFLIGHT: &str = r#"    /// Fails the run when the collection cannot be reached: no `API_BASE_URL` (nothing is sent),
+    /// no server at it, no routes mounted at the path (404), or the request refused for lack of
+    /// a token (401).
     async fn preflight(&self) -> Option<TestResult> {
         let test_name = format!("{} - Preflight", self.config.entity_name);
+        if let Some(reason) = &self.target_error {
+            return Some(TestResult::failure(&test_name, reason.clone()));
+        }
         let path = self.endpoint("");
         match self.api_test.get(&path, None).await {
             Err(e) => Some(TestResult::failure(
@@ -602,6 +632,9 @@ impl IntegrationTestGenerator {
         writeln!(output, "    pub utils: CommonUtils,").unwrap();
         writeln!(output, "    pub generator: G,").unwrap();
         writeln!(output, "    pub created_ids: Vec<String>,").unwrap();
+        output.push_str(
+            "    /// Why the run has no target (`API_BASE_URL` unset); the preflight reports it.\n    target_error: Option<String>,\n",
+        );
         writeln!(output, "}}").unwrap();
         writeln!(output).unwrap();
 
@@ -611,16 +644,7 @@ impl IntegrationTestGenerator {
             "    pub fn new(config: CrudTestConfig, generator: G) -> Self {{"
         )
         .unwrap();
-        writeln!(
-            output,
-            "        let api_base_url = std::env::var(\"API_BASE_URL\")"
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "            .unwrap_or_else(|_| \"http://127.0.0.1:3000\".to_string());"
-        )
-        .unwrap();
+        output.push_str(NEW_TARGET);
         writeln!(output).unwrap();
         writeln!(output, "        Self {{").unwrap();
         writeln!(
@@ -632,6 +656,7 @@ impl IntegrationTestGenerator {
         output.push_str("            utils: CommonUtils,\n");
         writeln!(output, "            generator,").unwrap();
         writeln!(output, "            created_ids: Vec::new(),").unwrap();
+        output.push_str("            target_error,\n");
         writeln!(output, "        }}").unwrap();
         writeln!(output, "    }}").unwrap();
         writeln!(output).unwrap();
@@ -1526,6 +1551,9 @@ impl IntegrationTestGenerator {
             module_name
         )
         .unwrap();
+        output.push_str(
+            "//! Set `API_BASE_URL` to a throwaway stack first: the suites write rows and have no default target.\n",
+        );
         writeln!(output).unwrap();
 
         // Entity test-data generators build large `json!{}` literals (one key per field)
@@ -1855,6 +1883,92 @@ mod tests {
         assert!(main.contains("assert_results("), "{main}");
         let company = file(&output, "tests/integration/tests/company_api_test.rs");
         assert!(company.contains("assert_results("), "{company}");
+    }
+
+    /// The suites write rows, so the target is only ever the one the caller names: no file
+    /// falls back to a local port (the dev service listens on 3000), the harness reads
+    /// `API_BASE_URL` without a default, and a missing one fails the run in the preflight before
+    /// any request is sent.
+    #[test]
+    fn the_suites_have_no_default_target() {
+        let output = IntegrationTestGenerator::new()
+            .generate(&organization_schema())
+            .unwrap();
+        for (path, text) in &output.files {
+            for banned in [
+                "127.0.0.1",
+                "localhost",
+                "0.0.0.0",
+                ":3000",
+                "unwrap_or_else(|_| \"http",
+            ] {
+                assert!(
+                    !text.contains(banned),
+                    "{}: a default target ({banned}): {text}",
+                    path.display()
+                );
+            }
+        }
+
+        let main = file(&output, "tests/integration_tests.rs");
+        assert!(
+            main.contains("Set `API_BASE_URL` to a throwaway stack"),
+            "{main}"
+        );
+
+        let framework = file(&output, "tests/integration/framework.rs");
+        assert!(
+            framework.contains("pub fn api_base_url() -> Result<String, String>"),
+            "{framework}"
+        );
+        assert!(
+            framework.contains("std::env::var(\"API_BASE_URL\")"),
+            "{framework}"
+        );
+        assert!(framework.contains("MISSING_TARGET_HINT"), "{framework}");
+
+        let base = file(&output, "tests/integration/tests/crud_test_base.rs");
+        assert!(
+            base.contains("crate::integration::framework::api_base_url()"),
+            "{base}"
+        );
+        assert!(!base.contains("std::env::var(\"API_BASE_URL\")"), "{base}");
+
+        // The missing target is reported before the first request of the preflight.
+        let report = base
+            .find("if let Some(reason) = &self.target_error")
+            .expect(&base);
+        let first_request = base.find("self.api_test.get(&path, None)").expect(&base);
+        assert!(report < first_request, "{base}");
+        let preflight = &base[report..first_request];
+        assert!(preflight.contains("TestResult::failure("), "{preflight}");
+        assert!(!preflight.contains("skipped("), "{preflight}");
+    }
+
+    /// A 404 on the collection (routes not mounted at the server that answered) fails the run;
+    /// it is neither a skip nor a pass, so a suite pointed at a service that lacks the module's
+    /// routes can never read as green.
+    #[test]
+    fn a_404_on_the_preflight_is_a_failure_never_a_skip() {
+        let output = IntegrationTestGenerator::new()
+            .generate(&organization_schema())
+            .unwrap();
+        let base = file(&output, "tests/integration/tests/crud_test_base.rs");
+        let arm = base
+            .find("response.status_code == 404 => Some(TestResult::failure(")
+            .unwrap_or_else(|| panic!("the 404 arm is not a failure: {base}"));
+        let run_all = base.find("pub async fn run_all").expect(&base);
+        assert!(arm < run_all, "{base}");
+        let preflight_end = base[arm..].find("Ok(_) => None").expect(&base);
+        assert!(
+            !base[arm..arm + preflight_end].contains("skipped("),
+            "{base}"
+        );
+        // The failure ends the run before any case that writes a row.
+        assert!(
+            base.contains("if let Some(failure) = self.preflight().await {\n            results.push(failure);\n            return results;"),
+            "{base}"
+        );
     }
 
     /// A guarded route answers 401 to an anonymous call; the harness sends the token the
