@@ -527,6 +527,98 @@ mod tests {
         assert!(schema.scheduled_jobs.is_empty());
     }
 
+    #[test]
+    fn hand_tables_resolve_rule_and_machine_targets_without_binding_a_model() {
+        use crate::rules::{expr::ExpressionCheck, EnforcementStatus};
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.hook.yaml");
+        let hooks = dir.path().join("console.hook.yaml");
+        let models = dir.path().join("ticket.model.yaml");
+        fs::write(&index, "module: demo\nhand_tables: [Case, Ticket]\n").unwrap();
+        fs::write(
+            &hooks,
+            r#"module: demo
+rules:
+  - name: hand_rule
+    entity: Case
+    when: [create]
+    assert: "true"
+  - name: misspelled_table
+    entity: Csae
+    assert: "true"
+  - name: model_rule
+    entity: Ticket
+    when: [create]
+    condition: "title != ''"
+  - name: misspelled_field
+    entity: Ticket
+    when: [create]
+    condition: "titel != ''"
+state_machines:
+  - entity: Case
+    field: status
+    verbs: hand
+    states: [open, closed]
+    transitions:
+      - { from: open, to: closde, on: close }
+  - entity: Csae
+    field: status
+    states: [open, closed]
+    transitions:
+      - { from: open, to: closed, on: close }
+  - entity: Case
+    field: stage
+    verbs: generated
+    states: [open, closed]
+    transitions:
+      - { from: open, to: closed, on: close }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &models,
+            r#"models:
+  - name: Ticket
+    fields:
+      id: { type: uuid, attributes: ["@id"] }
+      title: { type: string }
+"#,
+        )
+        .unwrap();
+
+        let (schema, errors) = build_module_schema("demo", &[hooks, models, index]).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let register = &schema.rule_register;
+        assert_eq!(register.rules[0].bound_model, None);
+        assert_eq!(register.rules[0].status, EnforcementStatus::Unenforced);
+        assert_eq!(register.machines[0].bound_model, None);
+        assert_eq!(register.rules[2].bound_model.as_deref(), Some("Ticket"));
+        assert_eq!(register.rules[2].status, EnforcementStatus::Guard);
+        assert!(matches!(
+            &register.rules[3].expression,
+            ExpressionCheck::Unresolved { names, .. } if names == &["titel"]
+        ));
+        let warnings: Vec<_> = register
+            .warnings
+            .iter()
+            .map(|warning| warning.message.as_str())
+            .collect();
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("rule `misspelled_table` names `Csae`")));
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("state machine on `status` names `Csae`")));
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("state machine on `stage` names `Case`")));
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("names state 'closde'")));
+    }
+
     /// A model's machine in its own hook file and its rules in another are one hook: the
     /// generated verbs are emitted and mounted whichever file loads first.
     #[test]

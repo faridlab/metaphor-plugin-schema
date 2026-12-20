@@ -25,6 +25,8 @@ pub mod triggers;
 pub mod workflows;
 pub mod writers;
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
@@ -34,6 +36,9 @@ use crate::utils::{to_pascal_case, to_snake_case};
 /// Everything the hook files of one module declare.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RuleRegister {
+    /// Rule and machine targets backed by hand-written SQL in this module.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hand_tables: BTreeSet<String>,
     pub rules: Vec<DeclaredRule>,
     pub machines: Vec<DeclaredMachine>,
     /// The events the module's schema files declare, in file order ([`events`]).
@@ -248,6 +253,7 @@ impl RuleRegister {
     /// Add one hook file's declarations.
     pub fn read_file(&mut self, file: &str, content: &str) {
         let read = reader::read_hook_file(file, content);
+        self.hand_tables.extend(read.hand_tables);
         self.rules.extend(read.rules);
         self.machines.extend(read.machines);
         self.events.extend(read.events);
@@ -264,14 +270,13 @@ impl RuleRegister {
         }
     }
 
-    /// Match every declaration to the model it governs, warning for each one
-    /// that names no model of this module, and for a file whose names point
-    /// at two different models.
+    /// Match each declaration to its model. Warn about ambiguous models and rule or machine
+    /// targets that name neither a model nor a declared hand-authored entity of this module.
     pub fn bind(&mut self, models: &[Model]) {
         let mut warnings = Vec::new();
         for rule in &mut self.rules {
             rule.bound_model = bind_first(&rule.target, &rule.alternatives, models, &rule.source, &mut warnings);
-            if rule.bound_model.is_none() {
+            if rule.bound_model.is_none() && !self.hand_tables.contains(&rule.target) {
                 warnings.push(RegisterWarning {
                     source: rule.source.clone(),
                     message: format!(
@@ -285,7 +290,8 @@ impl RuleRegister {
         for machine in &mut self.machines {
             machine.bound_model =
                 bind_first(&machine.target, &machine.alternatives, models, &machine.source, &mut warnings);
-            if machine.bound_model.is_none() {
+            let is_hand_table = self.hand_tables.contains(&machine.target);
+            if machine.bound_model.is_none() && (!is_hand_table || machine.verbs.as_deref() == Some("generated")) {
                 warnings.push(RegisterWarning {
                     source: machine.source.clone(),
                     message: format!(

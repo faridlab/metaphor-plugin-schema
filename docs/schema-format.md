@@ -853,6 +853,14 @@ and generates a typed payload per event. An event with `on:` is staged by the mo
 trigger `emit:`s is staged by that trigger; the service stages any other by hand, in its write's
 transaction. `schema doctor` reports a declared event nothing stages.
 
+**Tables owned by hand-written SQL.** List their entity names under the top-level `hand_tables:`
+key in a module's hook index, for example `hand_tables: [AbuseFlag, StaffAction]`. A rule or state
+machine can use `entity: AbuseFlag` in any hook file in that module. Use the exact entity name, with
+matching case. The register accepts that target without a model, so the declaration still needs
+its hand-written enforcement. Use `verbs: hand` for a hand-authored machine. Generated verbs need
+a schema model. When a schema model resolves, the register binds it and applies the usual
+validation and code generation.
+
 **Public reference data.** A model declares `public: true` (the reads) or `public: [read, ...]` to
 serve those generic actions without a permission or a login where the host mounts the module's
 `public_routes()` outside its authentication layer; `public_scoped: true` acknowledges a fenced
