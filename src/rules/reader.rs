@@ -13,6 +13,7 @@ use super::{DeclaredMachine, DeclaredRule, DeclaredTransition, EnforcementStatus
 /// What one hook file declares.
 #[derive(Debug, Default)]
 pub struct ReadHookFile {
+    pub hand_tables: Vec<String>,
     pub rules: Vec<DeclaredRule>,
     pub machines: Vec<DeclaredMachine>,
     pub events: Vec<super::events::DeclaredEvent>,
@@ -25,6 +26,7 @@ pub struct ReadHookFile {
 const TOP_LEVEL_KEYS: &[&str] = &[
     "name", "model", "module", "entity", "states", "state_machines", "rules", "permissions", "triggers",
     "computed", "version", "description", "note", "notes", "imports", "config", "events", "scheduled_jobs",
+    "hand_tables",
 ];
 const RULE_KEYS: &[&str] = &[
     "name", "id", "when", "condition", "assert", "message", "code", "error_code", "severity", "enforcement",
@@ -70,6 +72,8 @@ pub fn read_hook_file(file: &str, content: &str) -> ReadHookFile {
             });
         }
     }
+
+    read_hand_tables(&root, &lines, &at, &mut out);
 
     // The file's names for its model, most specific first.
     let names: Vec<String> = ["entity", "name", "model", "module"]
@@ -146,6 +150,35 @@ pub fn read_hook_file(file: &str, content: &str) -> ReadHookFile {
         }
     }
     out
+}
+
+fn read_hand_tables(
+    root: &Mapping,
+    lines: &Lines,
+    at: &dyn Fn(Option<usize>) -> SourceRef,
+    out: &mut ReadHookFile,
+) {
+    let Some(tables) = get(root, "hand_tables") else { return };
+    let source = at(lines.find(&["hand_tables:".to_string()], 0));
+    let Some(entries) = tables.as_sequence() else {
+        out.warnings.push(RegisterWarning {
+            source,
+            message: "`hand_tables:` must be a list of entity names".to_string(),
+        });
+        return;
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let name = entry
+            .as_str()
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_whitespace));
+        match name {
+            Some(name) => out.hand_tables.push(name.to_string()),
+            None => out.warnings.push(RegisterWarning {
+                source: source.clone(),
+                message: format!("`hand_tables[{i}]` must be a non-empty entity name without whitespace"),
+            }),
+        }
+    }
 }
 
 fn read_rules(
@@ -587,5 +620,21 @@ rules:
         assert!(w.message.contains("triggers.cleanup: duplicate entry with key \"actions\""), "{}", w.message);
         // serde_yaml places the error at the mapping that holds the duplicate.
         assert_eq!(w.source.line, Some(5), "{}", w.message);
+    }
+
+    #[test]
+    fn malformed_hand_tables_are_reported_at_the_declaration() {
+        let read = read_hook_file("index.hook.yaml", "module: demo\nhand_tables: Case\n");
+        assert_eq!(read.warnings[0].source.line, Some(2));
+        assert_eq!(
+            read.warnings[0].message,
+            "`hand_tables:` must be a list of entity names"
+        );
+
+        let read = read_hook_file("index.hook.yaml", "hand_tables: [Case, 7, '', 'a name']\n");
+        assert_eq!(read.hand_tables, ["Case"]);
+        assert_eq!(read.warnings.len(), 3);
+        assert_eq!(read.warnings[0].source.line, Some(1));
+        assert!(read.warnings[0].message.contains("`hand_tables[1]`"));
     }
 }
