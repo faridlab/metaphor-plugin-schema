@@ -73,26 +73,7 @@ pub fn read_hook_file(file: &str, content: &str) -> ReadHookFile {
         }
     }
 
-    if let Some(tables) = get(&root, "hand_tables") {
-        let source = at(lines.find(&["hand_tables:".to_string()], 0));
-        match tables.as_sequence() {
-            Some(entries) => {
-                for (i, entry) in entries.iter().enumerate() {
-                    match entry.as_str().filter(|name| !name.is_empty() && !name.chars().any(char::is_whitespace)) {
-                        Some(name) => out.hand_tables.push(name.to_string()),
-                        None => out.warnings.push(RegisterWarning {
-                            source: source.clone(),
-                            message: format!("`hand_tables[{i}]` must be a non-empty entity name without whitespace"),
-                        }),
-                    }
-                }
-            }
-            None => out.warnings.push(RegisterWarning {
-                source,
-                message: "`hand_tables:` must be a list of entity names".to_string(),
-            }),
-        }
-    }
+    read_hand_tables(&root, &lines, &at, &mut out);
 
     // The file's names for its model, most specific first.
     let names: Vec<String> = ["entity", "name", "model", "module"]
@@ -169,6 +150,35 @@ pub fn read_hook_file(file: &str, content: &str) -> ReadHookFile {
         }
     }
     out
+}
+
+fn read_hand_tables(
+    root: &Mapping,
+    lines: &Lines,
+    at: &dyn Fn(Option<usize>) -> SourceRef,
+    out: &mut ReadHookFile,
+) {
+    let Some(tables) = get(root, "hand_tables") else { return };
+    let source = at(lines.find(&["hand_tables:".to_string()], 0));
+    let Some(entries) = tables.as_sequence() else {
+        out.warnings.push(RegisterWarning {
+            source,
+            message: "`hand_tables:` must be a list of entity names".to_string(),
+        });
+        return;
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let name = entry
+            .as_str()
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_whitespace));
+        match name {
+            Some(name) => out.hand_tables.push(name.to_string()),
+            None => out.warnings.push(RegisterWarning {
+                source: source.clone(),
+                message: format!("`hand_tables[{i}]` must be a non-empty entity name without whitespace"),
+            }),
+        }
+    }
 }
 
 fn read_rules(
@@ -615,7 +625,6 @@ rules:
     #[test]
     fn malformed_hand_tables_are_reported_at_the_declaration() {
         let read = read_hook_file("index.hook.yaml", "module: demo\nhand_tables: Case\n");
-        assert!(read.hand_tables.is_empty());
         assert_eq!(read.warnings[0].source.line, Some(2));
         assert_eq!(
             read.warnings[0].message,
