@@ -7,6 +7,23 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- `config.kotlin` in a module's index file: `wire_names: snake_case` emits `@SerialName`, and `nested_types: true`
+  generates data classes for fields typed by a `types:` entry.
+
+### Changed
+
+- **Generated Kotlin enums gain an `Unrecognized(raw)` class** for unknown values, which used to decode as the first
+  value and could be written back as it. An exhaustive `when` over a generated enum needs a branch for it.
+- Optional entity properties default to `null`, so an absent key decodes.
+- **Offline repositories override `createInApi(entity, idempotencyKey)`**; an app needs that hook on its base class.
+
+### Fixed
+
+- Generated Kotlin did not compile for enum values that are no Kotlin name, integer primary keys, `time` and
+  `duration` fields, fields typed by another model or by a type from another file, and lists of enums in DTOs.
+
 ## [0.48.0] - 2026-12-24
 
 ### Changed

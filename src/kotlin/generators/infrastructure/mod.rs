@@ -215,7 +215,7 @@ fn generate_sync_handler(
         entity_name: entity_name.clone(),
         entity_name_lowercase,
         collection,
-        primary_key_field: generator.primary_key_property(model),
+        primary_key_field: generator.primary_key_as_string(model),
         module_lower,
     };
 

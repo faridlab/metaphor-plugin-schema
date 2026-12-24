@@ -264,9 +264,9 @@ The generated Kotlin code uses these libraries:
 ### Entities
 
 - Kotlin `data class` annotated `@Serializable` (kotlinx.serialization)
-- Field names are converted to **camelCase** and used as-is on the wire — no
-  `@SerialName` annotation is emitted. The backend API serializes in camelCase,
-  so the Kotlin property name and the JSON key match by default.
+- Field names are converted to **camelCase** and by default used as-is on the wire.
+  A service that sends snake_case declares it (see [Module settings](#module-settings)).
+- An optional field (`T?`) defaults to `null`, so an absent key reads as `null`.
 - Type mapping: `uuid` -> `String`, `timestamp` -> `Instant`, `date` -> `LocalDate`
 - Automatic import generation
 - Enum type references with proper package resolution
@@ -283,6 +283,69 @@ The generated Kotlin code uses these libraries:
   If the schema **also** declares an explicit `is_deleted` column, the helper
   is suppressed (the explicit column wins) so the entity has a single
   canonical `isDeleted` property and no duplicate-declaration error.
+
+### Module settings
+
+Facts about a module's service go in its `index.model.yaml`, so that every app that
+generates from the module gets them. A block that cannot be read stops the run.
+
+```yaml
+config:
+  kotlin:
+    wire_names: snake_case  # default: camel_case
+    nested_types: true      # default: false
+```
+
+- `wire_names: snake_case` puts `@SerialName("list_price")` on a property whose JSON
+  key differs from its name. It applies to entities and nested types.
+- `nested_types: true` turns a field typed by a `types:` entry into that data class,
+  optional or in a list. Without it such a field is `JsonElement`, as for a stored JSON
+  column. It also makes `T[]?` a nullable list. Turning it on changes the type of those
+  properties, and a payload that does not match the declared type no longer decodes.
+
+A `types:` entry may be declared in any model file of the module and may hold other
+types, models, or a list of itself. A type name must have one shape in the module.
+
+### Composed answers
+
+A service also answers with shapes that are no table: a page made of several lists, a
+detail with nested rows. Declare them in a module of their own and ask for types only:
+
+```yaml
+config:
+  generators:
+    enabled: [entities, enums]
+  kotlin:
+    nested_types: true
+```
+
+```yaml
+types:
+  - name: Heading
+    fields:
+      title: string
+      sub_title: string?
+
+models:
+  - name: Summary        # one answer; no primary key needed
+    fields:
+      heading: Heading?
+      related: Summary[]
+```
+
+No client, cache, form or screen is generated; the app writes the requests and wraps
+the types with its own code. `--target entities,enums` does the same for one run.
+
+### Enums
+
+An enum is a sealed class with one object per value and an `Unrecognized(raw)` class
+for a value this build does not know. The raw value is kept and written back
+unchanged, so an update never replaces it with a known one. A `when` over the enum
+needs a branch for it (or `else`).
+
+A value that is no Kotlin name, or becomes the same name as another, is renamed from
+its letters and digits (`two words` -> `TwoWords`, `1` -> `Value1`, empty -> `Empty`,
+a second `Home` -> `Home2`). The wire value does not change.
 
 ### API Clients
 
@@ -315,7 +378,8 @@ handles cache-first reads, cache-aware writes (create, update and delete
 invalidate the caches they change), and offline fallback — generated subclasses
 just wire the API hooks (`fetchOneFromApi`, `fetchListFromApi`,
 `fetchFilteredListFromApi`, `createInApi`, `updateInApi`, `deleteFromApi`) and
-serialization helpers. The base class of the app must declare these hooks.
+serialization helpers. The base class of the app must declare these hooks, with
+`createInApi(entity, idempotencyKey)` taking the key of a repeated create.
 
 - Lives at `{module}/infrastructure/repository/offline/`.
 - `entityType` is the model's `collection_name()` (snake_case_plural).
@@ -486,6 +550,14 @@ Each module generates into its own package namespace under the same output root.
 ---
 
 ## Verifying generated code
+
+The mobile app skeleton's `scripts/check-generated-code.sh` generates from a set of
+small schemas and builds the result against its base classes; its CI runs it with this
+repository's `main`. Run it before merging a change to the templates:
+
+```bash
+METAPHOR_SCHEMA=/path/to/target/debug/metaphor-schema scripts/check-generated-code.sh
+```
 
 After regenerating, compile against a real target — `compileKotlinMetadata`
 alone is not sufficient. The metadata-only KMP check is permissive and will

@@ -78,7 +78,7 @@ fn offline_repository_sends_creates_updates_and_filtered_reads() {
     );
     assert_contains(
         &repository,
-        "override suspend fun createInApi(entity: Task): Result<Task> = api.create(entity)",
+        "override suspend fun createInApi(entity: Task, idempotencyKey: String?): Result<Task> =\n        api.create(entity, idempotencyKey)",
     );
     assert_contains(
         &repository,

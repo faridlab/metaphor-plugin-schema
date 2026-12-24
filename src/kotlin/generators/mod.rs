@@ -8,14 +8,24 @@ pub mod tests;
 
 #[cfg(test)]
 mod generated_code_tests;
+#[cfg(test)]
+mod schema_shape_tests;
 
 use crate::ast::ModuleSchema;
 use crate::kotlin::config::GenerationTarget;
 use crate::kotlin::error::Result;
 use crate::kotlin::lang::KotlinTypeMapper;
 use crate::kotlin::templates;
+use crate::parser::yaml_parser::KotlinWireNames;
 use handlebars::{handlebars_helper, Handlebars};
 use std::path::Path;
+
+/// Whether `name` is a data class of the module's entity package.
+fn is_data_class(schema: &ModuleSchema, name: &str) -> bool {
+    !schema.enums.iter().any(|e| e.name == name)
+        && (schema.models.iter().any(|m| m.name == name)
+            || schema.type_defs.iter().any(|t| t.name == name))
+}
 
 /// Main mobile code generator
 pub struct MobileGenerator {
@@ -30,6 +40,8 @@ pub struct MobileGenerator {
     /// The module segment of the API paths (`/api/v1/{segment}/{collection}`): empty for the
     /// product's own module, which mounts at `/api/v1/{collection}`. `None` uses the module name.
     pub api_segment: Option<String>,
+    /// How the module's service spells JSON keys.
+    pub wire_names: KotlinWireNames,
 }
 
 impl MobileGenerator {
@@ -55,6 +67,7 @@ impl MobileGenerator {
             package_name,
             skip_existing: false,
             api_segment: None,
+            wire_names: KotlinWireNames::default(),
         })
     }
 
@@ -64,6 +77,33 @@ impl MobileGenerator {
         match self.api_segment.as_deref().unwrap_or(module_name) {
             "" => String::new(),
             segment => format!("/{segment}"),
+        }
+    }
+
+    /// The JSON key of a field, when it differs from the Kotlin property name.
+    pub(crate) fn wire_name(&self, field_name: &str) -> Option<String> {
+        if self.wire_names == KotlinWireNames::CamelCase {
+            return None;
+        }
+        let wire = crate::utils::to_snake_case(field_name);
+        (wire != self.type_mapper.to_kotlin_property_name(field_name)).then_some(wire)
+    }
+
+    /// The JSON key of a field.
+    pub(crate) fn json_key(&self, field_name: &str) -> String {
+        self.wire_name(field_name)
+            .unwrap_or_else(|| self.type_mapper.to_kotlin_property_name(field_name))
+    }
+
+    /// Kotlin expression that reads the model's primary key from a value as a `String`, which
+    /// is what repositories, view models and lists take.
+    pub(crate) fn primary_key_as_string(&self, model: &crate::ast::Model) -> String {
+        let property = self.primary_key_property(model);
+        match model.primary_key() {
+            Some(f) if self.type_mapper.to_kotlin_field_type(f) != "String" => {
+                format!("{property}.toString()")
+            }
+            _ => property,
         }
     }
 

@@ -3,9 +3,10 @@
 use crate::ast::model::AttributeValue;
 use crate::ast::{Field, Model, ModuleSchema};
 use crate::kotlin::error::{MobileGenError, Result};
-use crate::kotlin::generators::write_generated_file;
 use crate::kotlin::generators::GenerationResult;
 use crate::kotlin::generators::MobileGenerator;
+use crate::kotlin::generators::{is_data_class, write_generated_file};
+use crate::kotlin::lang::named_types;
 use std::path::{Path, PathBuf};
 
 /// Context data for entity template rendering
@@ -17,7 +18,7 @@ pub struct EntityData {
     pub package: String,
     /// Entity name (PascalCase)
     pub name: String,
-    /// Collection name (snake_case plural)
+    /// Collection name (snake_case plural); empty for a `types:` entry, which is no record
     pub collection: String,
     /// Entity fields
     pub fields: Vec<FieldData>,
@@ -58,6 +59,8 @@ pub struct FieldData {
     pub is_sensitive: bool,
     /// Whether the Kotlin type contains a Map (for @Contextual annotation)
     pub kotlin_type_contains_map: bool,
+    /// The JSON key, when the service spells it differently from the property
+    pub wire_name: Option<String>,
 }
 
 impl EntityData {
@@ -87,61 +90,41 @@ impl EntityData {
             imports.push("kotlinx.serialization.Contextual".to_string());
         }
 
-        for field in &fields {
-            // Check for datetime types - strip nullable suffix for comparison
-            let base_type = field.kotlin_type.trim_end_matches('?');
+        // Module-first package format: {base_package}.{module}.domain.entity
+        // -> the module is the first segment after the base package.
+        let module_name = package
+            .strip_prefix(&format!("{}.", base_package))
+            .and_then(|rest| rest.split('.').next())
+            .unwrap_or("common");
 
-            if base_type == "Instant" || base_type == "Instant?" {
-                if !imports
-                    .iter()
-                    .any(|i| i.contains("kotlinx.datetime.Instant"))
-                {
-                    imports.push("kotlinx.datetime.Instant".to_string());
-                }
-            } else if base_type == "LocalDate" || base_type == "LocalDate?" {
-                if !imports
-                    .iter()
-                    .any(|i| i.contains("kotlinx.datetime.LocalDate"))
-                {
-                    imports.push("kotlinx.datetime.LocalDate".to_string());
-                }
-            } else if base_type == "LocalTime" || base_type == "LocalTime?" {
-                #[allow(clippy::collapsible_if)]
-                if !imports
-                    .iter()
-                    .any(|i| i.contains("kotlinx.datetime.LocalTime"))
-                {
-                    imports.push("kotlinx.datetime.LocalTime".to_string());
+        for (field, source) in fields.iter().zip(&model.fields) {
+            let mentions = |name: &str| {
+                field
+                    .kotlin_type
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == name)
+            };
+            for name in ["Instant", "LocalDate", "LocalTime"] {
+                if mentions(name) {
+                    imports.push(format!("kotlinx.datetime.{name}"));
                 }
             }
+            if mentions("Duration") {
+                imports.push("kotlin.time.Duration".to_string());
+            }
 
-            // Check for custom enum types - types that start with uppercase and aren't built-in
-            // Custom enums are generated in the enums subdirectory of the same module
-            if Self::is_custom_enum_type(&field.kotlin_type) {
-                // Get the base type name (strip nullable and generic parameters)
-                let type_name = field
-                    .kotlin_type
-                    .trim_end_matches('?')
-                    .split('<')
-                    .next()
-                    .unwrap_or(&field.kotlin_type);
-
-                // Skip built-in Kotlin types and kotlinx types
-                if !Self::is_builtin_type(type_name) {
-                    // Import from the enums subdirectory of the same module.
-                    // Module-first package format: {base_package}.{module}.domain.entity
-                    // -> the module is the first segment after the base package.
-                    let module_name = package
-                        .strip_prefix(&format!("{}.", base_package))
-                        .and_then(|rest| rest.split('.').next())
-                        .unwrap_or("common");
-                    let enum_import = format!(
+            // Enums live in the enums subdirectory of the same module.
+            let declared = if source.has_attribute("audit_metadata") {
+                vec!["Metadata"]
+            } else {
+                named_types(&source.type_ref)
+            };
+            for type_name in declared {
+                if !generator.type_mapper.is_alias(type_name) && !Self::is_builtin_type(type_name) {
+                    imports.push(format!(
                         "{}.{}.domain.enums.{}",
                         base_package, module_name, type_name
-                    );
-                    if !imports.iter().any(|i| i.ends_with(type_name)) {
-                        imports.push(enum_import);
-                    }
+                    ));
                 }
             }
         }
@@ -186,23 +169,6 @@ impl EntityData {
         base_package: &str,
     ) -> Result<Self> {
         Self::from_model(generator, model, package, base_package)
-    }
-
-    /// Check if a type name is a custom enum type
-    /// Custom enums start with uppercase and aren't built-in types
-    fn is_custom_enum_type(kotlin_type: &str) -> bool {
-        let base_type = kotlin_type
-            .trim_end_matches('?')
-            .split('<')
-            .next()
-            .unwrap_or(kotlin_type);
-
-        // Must start with uppercase letter
-        let first_char = base_type.chars().next();
-        match first_char {
-            Some(c) if c.is_uppercase() => !Self::is_builtin_type(base_type),
-            _ => false,
-        }
     }
 
     /// Check if a type name is a built-in Kotlin/stdlib type
@@ -293,6 +259,7 @@ impl FieldData {
             description: None,
             is_sensitive,
             kotlin_type_contains_map,
+            wire_name: generator.wire_name(&field.name),
         })
     }
 }
@@ -325,7 +292,7 @@ pub fn generate_entities(
         {
             continue;
         }
-        match generate_entity(generator, model, &schema.name, output_dir) {
+        match generate_entity(generator, model, false, schema, output_dir) {
             Ok(Some(path)) => {
                 result.generated_files.push(path);
                 result.entities_count += 1;
@@ -337,6 +304,26 @@ pub fn generate_entities(
         }
     }
 
+    for def in &schema.type_defs {
+        let mut shape = Model::new(&def.name);
+        shape.fields = def
+            .fields
+            .iter()
+            .map(|f| {
+                let mut field = Field::new(&f.name, f.type_ref.clone());
+                field.attributes.clone_from(&f.attributes);
+                field
+            })
+            .collect();
+        match generate_entity(generator, &shape, true, schema, output_dir)? {
+            Some(path) => {
+                result.generated_files.push(path);
+                result.entities_count += 1;
+            }
+            None => result.skipped_files.push(def.name.clone().into()),
+        }
+    }
+
     Ok(result)
 }
 
@@ -344,16 +331,28 @@ pub fn generate_entities(
 fn generate_entity(
     generator: &MobileGenerator,
     model: &Model,
-    module_name: &str,
+    nested: bool,
+    schema: &ModuleSchema,
     output_dir: &Path,
 ) -> Result<Option<PathBuf>> {
+    let module_name = &schema.name;
     // Get package from generator and format for entity layer
     // Format: {base_package}.domain.{module}.entity
     let module_lower = module_name.to_lowercase();
     let base_package = &generator.package_name;
     let package_name = format!("{}.{}.domain.entity", base_package, module_lower);
-    let entity_data =
+    let mut entity_data =
         EntityData::from_model_with_base(generator, model, &package_name, base_package)?;
+    if nested {
+        entity_data.collection = String::new();
+    }
+    // A field typed by another data class needs no import: they share this package.
+    let enums_package = format!("{}.{}.domain.enums.", base_package, module_lower);
+    entity_data.imports.retain(|import| {
+        import
+            .strip_prefix(&enums_package)
+            .is_none_or(|name| !is_data_class(schema, name))
+    });
 
     // Render the template
     let content = generator

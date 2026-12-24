@@ -83,13 +83,7 @@ fn generate_viewmodel(
     let repository_package = format!("{}.{}.domain.repository", base_package, module_lower);
     let mapper_package = format!("{}.{}.application.mappers", base_package, module_lower);
 
-    // Find the primary key field name (first primary key field)
-    let primary_key_field = model
-        .fields
-        .iter()
-        .find(|f| f.is_primary_key())
-        .map(|f| generator.type_mapper.to_kotlin_property_name(&f.name))
-        .unwrap_or_else(|| "id".to_string());
+    let primary_key_field = generator.primary_key_as_string(model);
 
     // Prepare template data
     let vm_data = ViewModelData {
@@ -143,13 +137,7 @@ fn generate_component(
     let package_name = format!("{}.{}.presentation.components", base_package, module_lower);
     let entity_package = format!("{}.{}.domain.entity", base_package, module_lower);
 
-    // Find the primary key field name (first primary key field)
-    let primary_key_field = model
-        .fields
-        .iter()
-        .find(|f| f.is_primary_key())
-        .map(|f| generator.type_mapper.to_kotlin_property_name(&f.name))
-        .unwrap_or_else(|| "id".to_string());
+    let primary_key_field = generator.primary_key_as_string(model);
 
     let mapper_package = format!("{}.{}.application.mappers", base_package, module_lower);
 

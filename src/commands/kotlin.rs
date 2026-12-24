@@ -17,6 +17,7 @@ use crate::commands::workspace::Workspace;
 use crate::kotlin::{
     config::{GenerationTarget, GeneratorConfig},
     generators::MobileGenerator,
+    module_config,
     package_detector::PackageSource,
     parse_module_schema,
 };
@@ -496,6 +497,7 @@ fn generate_one(
         .map_err(|e| anyhow::anyhow!("creating generator: {e}"))?;
     generator.skip_existing = config.skip_existing;
     generator.api_segment = Some(api_segment.to_string());
+    generator.wire_names = module_config(schema_dir)?.wire_names;
 
     let output_dir_raw = config.output_path();
     let output_dir = if output_dir_raw.is_absolute() {

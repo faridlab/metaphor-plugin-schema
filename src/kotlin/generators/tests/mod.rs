@@ -1,6 +1,6 @@
 //! Test generators (3B ValidatorTest, 3B ViewModelTest, 3C ApiClientTest)
 
-use crate::ast::{EnumDef, Model, ModuleSchema};
+use crate::ast::{Model, ModuleSchema, TypeRef};
 use crate::kotlin::config::GenerationTarget;
 use crate::kotlin::error::{MobileGenError, Result};
 use crate::kotlin::generators::application::server_value;
@@ -109,8 +109,9 @@ fn generate_viewmodel_test(
         package,
         module_lower: module_lower.clone(),
         entity_name: entity_name.clone(),
-        primary_key_field: generator.primary_key_property(model),
+        primary_key_field: generator.primary_key_as_string(model),
         sample_json: sample_json(generator, schema, model),
+        ids: SampleIds::for_model(generator, model),
     };
 
     let content = generator
@@ -155,6 +156,7 @@ fn generate_api_client_test(
         module_lower: module_lower.clone(),
         entity_name: entity_name.clone(),
         sample_json: sample_json(generator, schema, model),
+        ids: SampleIds::for_model(generator, model),
     };
 
     let content = generator
@@ -234,6 +236,39 @@ fn required_strings(generator: &MobileGenerator, model: &Model) -> Vec<String> {
         .collect()
 }
 
+/// Keys the tests read and delete by. A numeric key has to be a number to decode.
+#[derive(Debug, Clone, serde::Serialize)]
+struct SampleIds {
+    listed: &'static str,
+    single: &'static str,
+    missing: &'static str,
+}
+
+impl SampleIds {
+    fn for_model(generator: &MobileGenerator, model: &Model) -> Self {
+        if numeric_key(generator, model) {
+            Self {
+                listed: "1",
+                single: "2",
+                missing: "404",
+            }
+        } else {
+            Self {
+                listed: "item-1",
+                single: "test-id",
+                missing: "missing-id",
+            }
+        }
+    }
+}
+
+fn numeric_key(generator: &MobileGenerator, model: &Model) -> bool {
+    model.primary_key().is_some_and(|f| {
+        let kind = generator.type_mapper.to_kotlin_field_type_non_nullable(f);
+        kind == "Int" || kind == "Long"
+    })
+}
+
 /// The JSON object the server would send for `model`: a value in every required field, null in
 /// the optional ones, and `$id` (a Kotlin string template) as the key.
 fn sample_json(generator: &MobileGenerator, schema: &ModuleSchema, model: &Model) -> String {
@@ -243,20 +278,49 @@ fn sample_json(generator: &MobileGenerator, schema: &ModuleSchema, model: &Model
         .iter()
         .map(|f| {
             let value = if f.is_primary_key() {
-                r#""$id""#.to_string()
+                if numeric_key(generator, model) {
+                    "$id".to_string()
+                } else {
+                    r#""$id""#.to_string()
+                }
             } else if f.type_ref.is_optional() {
                 "null".to_string()
             } else {
-                sample_value(&types.to_kotlin_field_type_non_nullable(f), &schema.enums)
+                sample_value(
+                    &types.to_kotlin_field_type_non_nullable(f),
+                    generator,
+                    schema,
+                    &[],
+                )
             };
-            format!(r#""{}":{value}"#, types.to_kotlin_property_name(&f.name))
+            format!(r#""{}":{value}"#, generator.json_key(&f.name))
         })
         .collect();
     format!("{{{}}}", members.join(","))
 }
 
-/// A JSON value that decodes into the given non-null Kotlin type.
-fn sample_value(kotlin_type: &str, enums: &[EnumDef]) -> String {
+/// The name and fields of the data class `name` stands for: a declared type, or a model.
+fn data_class<'a>(
+    schema: &'a ModuleSchema,
+    name: &str,
+) -> Option<(&'a str, Vec<(&'a str, &'a TypeRef)>)> {
+    if let Some(def) = schema.type_defs.iter().find(|t| t.name == name) {
+        let fields = def.fields.iter().map(|f| (f.name.as_str(), &f.type_ref));
+        return Some((def.name.as_str(), fields.collect()));
+    }
+    let model = schema.models.iter().find(|m| m.name == name)?;
+    let fields = model.fields.iter().map(|f| (f.name.as_str(), &f.type_ref));
+    Some((model.name.as_str(), fields.collect()))
+}
+
+/// A JSON value that decodes into the given non-null Kotlin type. `seen` holds the data classes
+/// being filled, so that a type which requires itself ends.
+fn sample_value(
+    kotlin_type: &str,
+    generator: &MobileGenerator,
+    schema: &ModuleSchema,
+    seen: &[&str],
+) -> String {
     let text = match kotlin_type {
         "Int" | "Long" => return "1".to_string(),
         "Double" => return "1.5".to_string(),
@@ -269,11 +333,30 @@ fn sample_value(kotlin_type: &str, enums: &[EnumDef]) -> String {
         "LocalDate" => "2024-01-15",
         "LocalTime" => "10:30:00",
         "Duration" => "PT1M",
-        other => enums
-            .iter()
-            .find(|e| e.name == other)
-            .and_then(|e| e.variants.first())
-            .map_or("sample", |v| v.name.as_str()),
+        other => {
+            if let Some((name, fields)) = data_class(schema, other) {
+                if seen.contains(&name) {
+                    return "{}".to_string();
+                }
+                let seen: Vec<&str> = seen.iter().copied().chain([name]).collect();
+                let members: Vec<String> = fields
+                    .iter()
+                    .filter(|(_, type_ref)| !type_ref.is_optional())
+                    .map(|(name, type_ref)| {
+                        let kind = generator.type_mapper.to_kotlin_type(type_ref);
+                        let value = sample_value(&kind, generator, schema, &seen);
+                        format!(r#""{}":{value}"#, generator.json_key(name))
+                    })
+                    .collect();
+                return format!("{{{}}}", members.join(","));
+            }
+            schema
+                .enums
+                .iter()
+                .find(|e| e.name == other)
+                .and_then(|e| e.variants.first())
+                .map_or("sample", |v| v.name.as_str())
+        }
     };
     format!(r#""{text}""#)
 }
@@ -300,6 +383,7 @@ struct ViewModelTestData {
     primary_key_field: String,
     /// The entity as the server sends it, with `$id` as its key
     sample_json: String,
+    ids: SampleIds,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -310,6 +394,7 @@ struct ApiClientTestData {
     entity_name: String,
     /// The entity as the server sends it, with `$id` as its key
     sample_json: String,
+    ids: SampleIds,
 }
 
 #[cfg(test)]

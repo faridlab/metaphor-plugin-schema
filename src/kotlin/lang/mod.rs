@@ -96,18 +96,26 @@ impl KotlinTypeMapper {
             }
             TypeRef::Array(inner) => {
                 let inner_type = self.to_kotlin_type_with_optional(inner, false);
-                format!("List<{}>", inner_type)
+                let mark = if include_optional { "?" } else { "" };
+                format!("List<{inner_type}>{mark}")
             }
             TypeRef::Map { key, value } => {
                 let key_type = self.to_kotlin_type_with_optional(key, false);
                 let value_type = self.to_kotlin_type_with_optional(value, false);
-                format!("Map<{}, {}>", key_type, value_type)
+                let mark = if include_optional { "?" } else { "" };
+                format!("Map<{key_type}, {value_type}>{mark}")
             }
             TypeRef::Optional(inner) => self.to_kotlin_type_with_optional(inner, true),
             TypeRef::ModuleRef { module, name } => {
                 format!("{}.{}", module, name)
             }
         }
+    }
+
+    /// Whether `name` stands for a built-in Kotlin type rather than a declared one.
+    #[must_use]
+    pub fn is_alias(&self, name: &str) -> bool {
+        self.custom_mappings.contains_key(name)
     }
 
     /// Convert a primitive type to Kotlin type
@@ -294,6 +302,21 @@ impl KotlinTypeMapper {
 impl Default for KotlinTypeMapper {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The declared types a `TypeRef` mentions, through lists, maps and optionals.
+#[must_use]
+pub fn named_types(type_ref: &TypeRef) -> Vec<&str> {
+    match type_ref {
+        TypeRef::Custom(name) => vec![name],
+        TypeRef::Array(inner) | TypeRef::Optional(inner) => named_types(inner),
+        TypeRef::Map { key, value } => {
+            let mut names = named_types(key);
+            names.extend(named_types(value));
+            names
+        }
+        TypeRef::Primitive(_) | TypeRef::ModuleRef { .. } => Vec::new(),
     }
 }
 

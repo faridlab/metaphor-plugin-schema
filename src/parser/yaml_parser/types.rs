@@ -859,6 +859,32 @@ pub struct YamlModelModuleConfig {
     /// Generator configuration — controls which code generation targets are enabled
     #[serde(default)]
     pub generators: Option<GeneratorsConfig>,
+    /// How `generate:kotlin` reads this module's service. Other generators ignore it.
+    #[serde(default)]
+    pub kotlin: Option<KotlinModuleConfig>,
+}
+
+/// Facts about a module's service that only the Kotlin generator needs.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KotlinModuleConfig {
+    /// How the service spells JSON keys.
+    #[serde(default)]
+    pub wire_names: KotlinWireNames,
+    /// Generate a data class for a field typed by a `types:` entry, instead of `JsonElement`.
+    #[serde(default)]
+    pub nested_types: bool,
+}
+
+/// How a service spells the JSON key of a field.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KotlinWireNames {
+    /// The Kotlin property name (`camelCase`).
+    #[default]
+    CamelCase,
+    /// The `snake_case` field name, sent through `@SerialName`.
+    SnakeCase,
 }
 
 /// Configuration for which code generators are enabled/disabled.

@@ -3,10 +3,30 @@
 use crate::ast::{Field, Model, ModuleSchema, TypeRef};
 use crate::generators::dto::is_auto_field;
 use crate::kotlin::error::{MobileGenError, Result};
-use crate::kotlin::generators::write_generated_file;
 use crate::kotlin::generators::GenerationResult;
 use crate::kotlin::generators::MobileGenerator;
+use crate::kotlin::generators::{is_data_class, write_generated_file};
+use crate::kotlin::lang::named_types;
 use std::path::Path;
+
+/// Names that need no import from the module.
+const BUILTIN_TYPES: &[&str] = &[
+    "String",
+    "Int",
+    "Long",
+    "Double",
+    "Boolean",
+    "Instant",
+    "LocalDate",
+    "LocalTime",
+    "Duration",
+    "ByteArray",
+    "Unit",
+    "Metadata",
+    "JsonElement",
+    "JsonObject",
+    "JsonArray",
+];
 
 /// Generate use cases for all models in a schema
 pub fn generate_usecases(
@@ -74,7 +94,7 @@ pub fn generate_mappers(
         {
             continue;
         }
-        match generate_mapper(generator, model, &schema.name, output_dir) {
+        match generate_mapper(generator, model, schema, output_dir) {
             Ok(paths) => {
                 if !paths.is_empty() {
                     result.mappers_count += 1;
@@ -235,9 +255,10 @@ fn generate_app_service(
 fn generate_mapper(
     generator: &MobileGenerator,
     model: &Model,
-    module_name: &str,
+    schema: &ModuleSchema,
     output_dir: &Path,
 ) -> Result<Vec<std::path::PathBuf>> {
+    let module_name = &schema.name;
     // Use base package from generator
     let base_package = &generator.package_name;
     let module_lower = module_name.to_lowercase();
@@ -253,6 +274,8 @@ fn generate_mapper(
     let mut enum_types = std::collections::BTreeSet::new();
     let mut needs_instant = false;
     let mut needs_local_date = false;
+    let mut needs_local_time = false;
+    let mut needs_duration = false;
     let mut needs_json_element = false;
     let mut needs_metadata = false;
 
@@ -260,54 +283,11 @@ fn generate_mapper(
         .fields
         .iter()
         .map(|f| {
-            // Collect custom enum types (TypeRef::Custom that aren't primitives)
-            if let TypeRef::Custom(type_name) = &f.type_ref {
-                let is_special = matches!(
-                    type_name.as_str(),
-                    "String"
-                        | "Int"
-                        | "Long"
-                        | "Double"
-                        | "Boolean"
-                        | "Instant"
-                        | "LocalDate"
-                        | "LocalTime"
-                        | "Duration"
-                        | "ByteArray"
-                        | "Unit"
-                        | "Metadata"
-                        | "JsonElement"
-                        | "JsonObject"
-                        | "JsonArray"
-                );
-                if !is_special && !type_name.contains('.') {
-                    enum_types.insert(type_name.clone());
-                }
-            }
-            // Also check unwrapped optional types
-            if let TypeRef::Optional(inner) = &f.type_ref {
-                if let TypeRef::Custom(type_name) = inner.as_ref() {
-                    let is_special = matches!(
-                        type_name.as_str(),
-                        "String"
-                            | "Int"
-                            | "Long"
-                            | "Double"
-                            | "Boolean"
-                            | "Instant"
-                            | "LocalDate"
-                            | "LocalTime"
-                            | "Duration"
-                            | "ByteArray"
-                            | "Unit"
-                            | "Metadata"
-                            | "JsonElement"
-                            | "JsonObject"
-                            | "JsonArray"
-                    );
-                    if !is_special && !type_name.contains('.') {
-                        enum_types.insert(type_name.clone());
-                    }
+            // Declared types the DTO names: enums and data classes
+            for type_name in named_types(&f.type_ref) {
+                if !generator.type_mapper.is_alias(type_name) && !BUILTIN_TYPES.contains(&type_name)
+                {
+                    enum_types.insert(type_name.to_string());
                 }
             }
 
@@ -321,6 +301,8 @@ fn generate_mapper(
             if type_str.contains("LocalDate") {
                 needs_local_date = true;
             }
+            needs_local_time |= type_str.contains("LocalTime");
+            needs_duration |= type_str.contains("Duration");
             if type_str.contains("JsonElement")
                 || type_str.contains("JsonObject")
                 || type_str.contains("JsonArray")
@@ -352,8 +334,11 @@ fn generate_mapper(
         })
         .collect();
 
-    // Enum imports — exclude Metadata (handled by needs_metadata flag)
-    let enum_imports: Vec<String> = enum_types.into_iter().filter(|t| t != "Metadata").collect();
+    // Metadata is handled by the needs_metadata flag; data classes live beside the entity.
+    let (entity_imports, enum_imports): (Vec<String>, Vec<String>) = enum_types
+        .into_iter()
+        .filter(|t| t != "Metadata")
+        .partition(|t| is_data_class(schema, t));
 
     // True when any form field is required by the entity but optional on the
     // form (form_is_nullable && !is_nullable). Those fields call `.required(...)`
@@ -368,11 +353,18 @@ fn generate_mapper(
         package: package_name.clone(),
         entity_name: entity_name.clone(),
         entity_name_lowercase: entity_name_lowercase.clone(),
-        entity_package,
+        entity_package: entity_package.clone(),
+        entity_types_package: entity_package,
+        entity_imports: entity_imports
+            .into_iter()
+            .filter(|t| t != &entity_name)
+            .collect(),
         enums_package,
         enum_imports,
         needs_instant,
         needs_local_date,
+        needs_local_time,
+        needs_duration,
         needs_json_element,
         needs_metadata,
         needs_required,
@@ -436,12 +428,19 @@ struct MapperData {
     entity_name: String,
     entity_name_lowercase: String,
     entity_package: String,
+    /// The entity package again, for the loop over `entity_imports`
+    entity_types_package: String,
+    entity_imports: Vec<String>,
     enums_package: String,
     enum_imports: Vec<String>,
     #[serde(skip_serializing_if = "is_not")]
     needs_instant: bool,
     #[serde(skip_serializing_if = "is_not")]
     needs_local_date: bool,
+    #[serde(skip_serializing_if = "is_not")]
+    needs_local_time: bool,
+    #[serde(skip_serializing_if = "is_not")]
+    needs_duration: bool,
     #[serde(skip_serializing_if = "is_not")]
     needs_json_element: bool,
     #[serde(skip_serializing_if = "is_not")]
@@ -669,7 +668,7 @@ pub(crate) fn server_value(field: &Field, kotlin_type_non_nullable: &str) -> Opt
         return None;
     }
     let value = match kotlin_type_non_nullable {
-        _ if field.is_primary_key() => r#""""#.to_string(),
+        "String" if field.is_primary_key() => r#""""#.to_string(),
         _ if field.type_ref.is_optional() => "null".to_string(),
         "Metadata" => "emptyMap()".to_string(),
         "Instant" => "kotlinx.datetime.Instant.fromEpochMilliseconds(0)".to_string(),
