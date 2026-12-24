@@ -391,6 +391,12 @@ See the per-platform docs for the full target catalog:
 | Kotlin mobile | [generate-kotlin.md § Targets](generate-kotlin.md) |
 | Webapp (TS+React) | [generate-webapp.md § Targets](generate-webapp.md) |
 
+### Kotlin module settings
+
+`config.kotlin` in `index.model.yaml` is read by `generate:kotlin` only: `wire_names`
+(`camel_case`, the default, or `snake_case`) and `nested_types` (default `false`).
+See [generate-kotlin.md](generate-kotlin.md#module-settings).
+
 ---
 
 ## Primitive Types
