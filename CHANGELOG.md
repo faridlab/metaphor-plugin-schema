@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-24
+
 ### Changed
 
 - **Generated Kotlin API clients call `/api/v1/{module}/{collection}`**, as the backend mounts them and the web
