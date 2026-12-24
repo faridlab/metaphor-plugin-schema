@@ -313,7 +313,8 @@ class Offline{{entity_name}}Repository(
         sortDesc: Boolean,
         filters: Map<String, String>,
     ) = api.getAll(page = page, limit = limit, sortBy = sortBy, sortDesc = sortDesc, filters = filters)
-    override suspend fun createInApi(entity: {{entity_name}}): Result<{{entity_name}}> = api.create(entity)
+    override suspend fun createInApi(entity: {{entity_name}}, idempotencyKey: String?): Result<{{entity_name}}> =
+        api.create(entity, idempotencyKey)
     override suspend fun updateInApi(id: String, entity: {{entity_name}}): Result<{{entity_name}}> =
         api.update(id, entity)
     override suspend fun deleteFromApi(id: String): Result<Unit> = api.delete(id)
