@@ -112,6 +112,9 @@ impl EntityData {
             if mentions("Duration") {
                 imports.push("kotlin.time.Duration".to_string());
             }
+            if mentions("JsonElement") {
+                imports.push("kotlinx.serialization.json.JsonElement".to_string());
+            }
 
             // Enums live in the enums subdirectory of the same module.
             let declared = if source.has_attribute("audit_metadata") {

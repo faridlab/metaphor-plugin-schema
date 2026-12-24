@@ -135,6 +135,17 @@ fn a_module_that_does_not_ask_for_nested_types_keeps_its_json_fields() {
 }
 
 #[test]
+fn json_types_are_imported_only_where_a_field_uses_them() {
+    let plain = generate("", &[GenerationTarget::Entities]);
+    let import = "import kotlinx.serialization.json.";
+    assert_contains(
+        &plain["Summary.kt"],
+        "import kotlinx.serialization.json.JsonElement",
+    );
+    assert!(!plain["Entry.kt"].contains(import), "{}", plain["Entry.kt"]);
+}
+
+#[test]
 fn snake_case_services_get_a_serial_name_where_the_key_differs() {
     let files = generate(TYPED, SHAPES);
     assert_contains(
