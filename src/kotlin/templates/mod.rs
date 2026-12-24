@@ -79,18 +79,27 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * {{name}} Enum
+ *
+ * A value this build does not know decodes to [{{name}}.{{unrecognized}}] with the value kept,
+ * so it is never taken for a known one and is written back unchanged.
  */
 @Serializable(with = {{name}}Serializer::class)
 sealed class {{name}}(val displayName: String) {
 {{#each variants}}
-    /** {{display_name}} */
-    object {{name}} : {{../name}}("{{display_name}}")
+    /** {{{doc}}} */
+    object {{name}} : {{../name}}("{{{display_name}}}")
 {{/each}}
+
+    /** A value added to the service after this build, or one it should not have sent. */
+    data class {{unrecognized}}(val raw: String) : {{name}}(raw) {
+        override fun toString(): String = raw
+    }
 
     override fun toString(): String = when (this) {
 {{#each variants}}
-        is {{name}} -> "{{original_name}}"
+        is {{name}} -> "{{{original_name}}}"
 {{/each}}
+        is {{unrecognized}} -> raw
     }
 
     companion object {
@@ -99,9 +108,9 @@ sealed class {{name}}(val displayName: String) {
          */
         fun fromString(value: String): {{name}} = when (value) {
 {{#each variants}}
-            "{{original_name}}" -> {{name}}
+            "{{{original_name}}}" -> {{name}}
 {{/each}}
-            else -> {{#each variants}}{{#if @first}}{{name}}{{/if}}{{/each}}
+            else -> {{unrecognized}}(value)
         }
     }
 }
