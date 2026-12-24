@@ -141,6 +141,48 @@ fn api_path_uses_the_configured_segment_and_none_for_the_product_module() {
 }
 
 #[test]
+fn generated_tests_import_the_framework_from_the_apps_own_package() {
+    for suffix in ["TaskListViewModelTest.kt", "TaskApiClientTest.kt"] {
+        let test = generate(GenerationTarget::Tests, suffix);
+        assert!(!test.contains("com.bersihir"), "{suffix}:\n{test}");
+        assert_contains(&test, "import com.test.domain.types.");
+    }
+}
+
+#[test]
+fn api_client_test_answers_with_what_the_server_sends() {
+    let test = generate(GenerationTarget::Tests, "TaskApiClientTest.kt");
+    assert_contains(&test, r#""total_pages":1"#);
+    assert!(!test.contains("totalPages"), "{test}");
+    // Required fields hold a value of their own type, optional ones are null.
+    assert_contains(
+        &test,
+        r#""""{"id":"$id","title":"sample","status":"in_progress","dueDate":"2024-01-15","notes":null,"createdAt":"2024-01-15T10:30:00Z","updatedAt":"2024-01-15T10:30:00Z","deletedAt":null,"metadata":{}}""""#,
+    );
+}
+
+#[test]
+fn view_model_test_waits_for_the_outcome_before_it_asserts() {
+    let test = generate(GenerationTarget::Tests, "TaskListViewModelTest.kt");
+    assert_contains(
+        &test,
+        "viewModel.onIntent(CrudListIntent.Load)\n        awaitLoad()\n",
+    );
+    assert_contains(
+        &test,
+        "assertEquals(CrudListEffect.DeleteSuccess, awaitEffect())",
+    );
+    assert!(!test.contains("assertTrue(true)"), "{test}");
+}
+
+#[test]
+fn validator_test_fills_in_the_required_fields_of_the_form() {
+    let test = generate(GenerationTarget::Tests, "TaskValidatorTest.kt");
+    assert_contains(&test, r#"assertEquals(setOf("title"), result.errors.keys)"#);
+    assert_contains(&test, r#"TaskFormData(title = "sample")"#);
+}
+
+#[test]
 fn form_leaves_out_what_the_server_sets() {
     let dto = generate(GenerationTarget::Mappers, "TaskDTO.kt");
     let (_, form) = dto

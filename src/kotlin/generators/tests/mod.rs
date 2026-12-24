@@ -1,10 +1,11 @@
 //! Test generators (3B ValidatorTest, 3B ViewModelTest, 3C ApiClientTest)
 
-use crate::ast::{Model, ModuleSchema};
+use crate::ast::{EnumDef, Model, ModuleSchema};
 use crate::kotlin::config::GenerationTarget;
 use crate::kotlin::error::{MobileGenError, Result};
+use crate::kotlin::generators::application::server_value;
 use crate::kotlin::generators::{write_generated_file, GenerationResult, MobileGenerator};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public entry points
@@ -24,17 +25,17 @@ pub fn generate_tests(
         }
 
         // 3B — validator test
-        if let Some(path) = generate_validator_test(generator, model, &schema.name, output_dir)? {
+        if let Some(path) = generate_validator_test(generator, model, schema, output_dir)? {
             result.generated_files.push(path);
         }
 
         // 3B — ViewModel test
-        if let Some(path) = generate_viewmodel_test(generator, model, &schema.name, output_dir)? {
+        if let Some(path) = generate_viewmodel_test(generator, model, schema, output_dir)? {
             result.generated_files.push(path);
         }
 
         // 3C — API client mock test
-        if let Some(path) = generate_api_client_test(generator, model, &schema.name, output_dir)? {
+        if let Some(path) = generate_api_client_test(generator, model, schema, output_dir)? {
             result.generated_files.push(path);
         }
     }
@@ -49,23 +50,22 @@ pub fn generate_tests(
 fn generate_validator_test(
     generator: &MobileGenerator,
     model: &Model,
-    module_name: &str,
+    schema: &ModuleSchema,
     output_dir: &Path,
-) -> Result<Option<std::path::PathBuf>> {
+) -> Result<Option<PathBuf>> {
+    let module_name = &schema.name;
     let base_package = &generator.package_name;
     let module_lower = module_name.to_lowercase();
     let entity_name = model.name.clone();
 
     let package = format!("{}.{}.application.validators", base_package, module_lower);
 
-    let fields = build_field_data(generator, model);
-
     let data = ValidatorTestData {
         base_package: base_package.clone(),
         package,
         module_lower: module_lower.clone(),
         entity_name: entity_name.clone(),
-        fields,
+        required_strings: required_strings(generator, model),
     };
 
     let content = generator
@@ -94,28 +94,23 @@ fn generate_validator_test(
 fn generate_viewmodel_test(
     generator: &MobileGenerator,
     model: &Model,
-    module_name: &str,
+    schema: &ModuleSchema,
     output_dir: &Path,
-) -> Result<Option<std::path::PathBuf>> {
+) -> Result<Option<PathBuf>> {
+    let module_name = &schema.name;
     let base_package = &generator.package_name;
     let module_lower = module_name.to_lowercase();
     let entity_name = model.name.clone();
 
     let package = format!("{}.{}.presentation.state", base_package, module_lower);
 
-    let primary_key_field = model
-        .fields
-        .iter()
-        .find(|f| f.is_primary_key())
-        .map(|f| generator.type_mapper.to_kotlin_property_name(&f.name))
-        .unwrap_or_else(|| "id".to_string());
-
     let data = ViewModelTestData {
         base_package: base_package.clone(),
         package,
         module_lower: module_lower.clone(),
         entity_name: entity_name.clone(),
-        primary_key_field,
+        primary_key_field: generator.primary_key_property(model),
+        sample_json: sample_json(generator, schema, model),
     };
 
     let content = generator
@@ -144,31 +139,22 @@ fn generate_viewmodel_test(
 fn generate_api_client_test(
     generator: &MobileGenerator,
     model: &Model,
-    module_name: &str,
+    schema: &ModuleSchema,
     output_dir: &Path,
-) -> Result<Option<std::path::PathBuf>> {
+) -> Result<Option<PathBuf>> {
+    let module_name = &schema.name;
     let base_package = &generator.package_name;
     let module_lower = module_name.to_lowercase();
     let entity_name = model.name.clone();
 
     let package = format!("{}.{}.infrastructure.api", base_package, module_lower);
 
-    let primary_key_field = model
-        .fields
-        .iter()
-        .find(|f| f.is_primary_key())
-        .map(|f| generator.type_mapper.to_kotlin_property_name(&f.name))
-        .unwrap_or_else(|| "id".to_string());
-
-    let fields = build_field_data(generator, model);
-
     let data = ApiClientTestData {
         base_package: base_package.clone(),
         package,
         module_lower: module_lower.clone(),
         entity_name: entity_name.clone(),
-        primary_key_field,
-        fields,
+        sample_json: sample_json(generator, schema, model),
     };
 
     let content = generator
@@ -194,23 +180,16 @@ fn generate_api_client_test(
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Write a test file into the commonTest source set, rooted at
-/// `<output_dir>/../commonTest/kotlin/<package_path>/<relative_path>`.
-///
-/// The generator's `output_dir` points at `commonMain`; tests go one level up
-/// into `commonTest`.
+/// Write a test file into the `commonTest` source set beside the `commonMain` that
+/// `output_dir` points into.
 fn write_test_file(
     generator: &MobileGenerator,
     output_dir: &Path,
     package_name: &str,
     relative_path: &str,
     content: &str,
-) -> Result<Option<std::path::PathBuf>> {
-    // Resolve sibling commonTest directory from commonMain
-    let test_output_dir = output_dir
-        .parent() // src/
-        .map(|p| p.join("commonTest"))
-        .unwrap_or_else(|| output_dir.join("../commonTest").to_path_buf());
+) -> Result<Option<PathBuf>> {
+    let test_output_dir = test_output_dir(output_dir);
 
     match write_generated_file(
         &test_output_dir,
@@ -224,42 +203,79 @@ fn write_test_file(
     }
 }
 
-/// Build shared field data list (name, original_name, nullable, primary_key, form_default_value).
-fn build_field_data(generator: &MobileGenerator, model: &Model) -> Vec<TestFieldData> {
+/// The `commonTest` counterpart of `output_dir`: the same path with `commonMain` replaced, so
+/// that `commonMain`, `commonMain/kotlin` and a package folder below it all land in the source
+/// set Gradle compiles. An output outside a `commonMain` gets a `commonTest` beside it.
+fn test_output_dir(output_dir: &Path) -> PathBuf {
+    let source_set = output_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "commonMain"));
+    match source_set.and_then(|dir| Some((dir, output_dir.strip_prefix(dir).ok()?))) {
+        // Joining an empty rest would leave a trailing separator in the recorded paths.
+        Some((dir, rest)) if rest.as_os_str().is_empty() => dir.with_file_name("commonTest"),
+        Some((dir, rest)) => dir.with_file_name("commonTest").join(rest),
+        None => output_dir.with_file_name("commonTest"),
+    }
+}
+
+/// Kotlin names of the form fields the generated validator refuses when blank.
+fn required_strings(generator: &MobileGenerator, model: &Model) -> Vec<String> {
+    let types = &generator.type_mapper;
     model
         .fields
         .iter()
-        .map(|f| {
-            let kt_type_non_nullable = generator
-                .type_mapper
-                .to_kotlin_type_non_nullable(&f.type_ref);
-            let is_nullable = f.type_ref.is_optional();
-            TestFieldData {
-                name: generator.type_mapper.to_kotlin_property_name(&f.name),
-                original_name: f.name.clone(),
-                kotlin_type: generator.type_mapper.to_kotlin_type(&f.type_ref),
-                is_nullable,
-                is_primary_key: f.is_primary_key(),
-                form_default_value: form_default_value(&kt_type_non_nullable, is_nullable),
-            }
+        .filter(|f| {
+            let kotlin_type = types.to_kotlin_field_type_non_nullable(f);
+            kotlin_type == "String"
+                && !f.type_ref.is_optional()
+                && server_value(f, &kotlin_type).is_none()
         })
+        .map(|f| types.to_kotlin_property_name(&f.name))
         .collect()
 }
 
-/// Sensible Kotlin default value per type, used in test FormData construction.
-fn form_default_value(kotlin_type_non_nullable: &str, is_nullable: bool) -> String {
-    if is_nullable {
-        return "null".to_string();
-    }
-    match kotlin_type_non_nullable {
-        "String" => r#""""#.to_string(),
-        "Int" | "Long" => "0".to_string(),
-        "Double" | "Float" => "0.0".to_string(),
-        "Boolean" => "false".to_string(),
-        t if t.starts_with("List<") => "emptyList()".to_string(),
-        t if t.starts_with("Map<") => "emptyMap()".to_string(),
-        _ => "null".to_string(),
-    }
+/// The JSON object the server would send for `model`: a value in every required field, null in
+/// the optional ones, and `$id` (a Kotlin string template) as the key.
+fn sample_json(generator: &MobileGenerator, schema: &ModuleSchema, model: &Model) -> String {
+    let types = &generator.type_mapper;
+    let members: Vec<String> = model
+        .fields
+        .iter()
+        .map(|f| {
+            let value = if f.is_primary_key() {
+                r#""$id""#.to_string()
+            } else if f.type_ref.is_optional() {
+                "null".to_string()
+            } else {
+                sample_value(&types.to_kotlin_field_type_non_nullable(f), &schema.enums)
+            };
+            format!(r#""{}":{value}"#, types.to_kotlin_property_name(&f.name))
+        })
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+/// A JSON value that decodes into the given non-null Kotlin type.
+fn sample_value(kotlin_type: &str, enums: &[EnumDef]) -> String {
+    let text = match kotlin_type {
+        "Int" | "Long" => return "1".to_string(),
+        "Double" => return "1.5".to_string(),
+        "Boolean" => return "true".to_string(),
+        "Metadata" | "JsonElement" => return "{}".to_string(),
+        "ByteArray" => return "[]".to_string(),
+        t if t.starts_with("List<") => return "[]".to_string(),
+        t if t.starts_with("Map<") => return "{}".to_string(),
+        "Instant" => "2024-01-15T10:30:00Z",
+        "LocalDate" => "2024-01-15",
+        "LocalTime" => "10:30:00",
+        "Duration" => "PT1M",
+        other => enums
+            .iter()
+            .find(|e| e.name == other)
+            .and_then(|e| e.variants.first())
+            .map_or("sample", |v| v.name.as_str()),
+    };
+    format!(r#""{text}""#)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -272,7 +288,7 @@ struct ValidatorTestData {
     package: String,
     module_lower: String,
     entity_name: String,
-    fields: Vec<TestFieldData>,
+    required_strings: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -282,6 +298,8 @@ struct ViewModelTestData {
     module_lower: String,
     entity_name: String,
     primary_key_field: String,
+    /// The entity as the server sends it, with `$id` as its key
+    sample_json: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -290,16 +308,10 @@ struct ApiClientTestData {
     package: String,
     module_lower: String,
     entity_name: String,
-    primary_key_field: String,
-    fields: Vec<TestFieldData>,
+    /// The entity as the server sends it, with `$id` as its key
+    sample_json: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-struct TestFieldData {
-    name: String,
-    original_name: String,
-    kotlin_type: String,
-    is_nullable: bool,
-    is_primary_key: bool,
-    form_default_value: String,
-}
+#[cfg(test)]
+#[path = "source_set_tests.rs"]
+mod source_set_tests;

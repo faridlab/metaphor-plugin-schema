@@ -929,13 +929,13 @@ pub const VALIDATOR_TEST_TEMPLATE: &str = r#"package {{package}}
 import {{base_package}}.{{module_lower}}.application.validators.{{entity_name}}Validator
 import {{base_package}}.{{module_lower}}.application.mappers.{{entity_name}}FormData
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
  * Unit tests for [{{entity_name}}Validator].
  *
- * Generated stub — add field-specific assertions once validation rules are known.
  * Validator resides at: application/{{module_lower}}/validators/{{entity_name}}Validator.kt
  */
 class {{entity_name}}ValidatorTest {
@@ -949,21 +949,19 @@ class {{entity_name}}ValidatorTest {
         assertTrue(result.isValid || !result.isValid)
     }
 
+{{#if required_strings}}
     @Test
-    fun `validate with default FormData reports invalid when required fields are blank`() {
+    fun `validate with default FormData reports the blank required fields`() {
         val result = validator.validate({{entity_name}}FormData())
-        // Adjust this assertion once required fields are defined
-        // assertFalse(result.isValid)
-        assertTrue(result.isValid || !result.isValid)
+        assertFalse(result.isValid)
+        assertEquals(setOf({{#each required_strings}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}}), result.errors.keys)
     }
 
+{{/if}}
     @Test
-    fun `validate with populated FormData returns valid`() {
-        // TODO: construct a fully-populated FormData with real values
-        // val form = {{entity_name}}FormData({{#each fields}}{{#unless is_nullable}}{{#unless is_primary_key}}{{name}} = {{form_default_value}}{{#unless @last}}, {{/unless}}{{/unless}}{{/unless}}{{/each}})
-        // val result = validator.validate(form)
-        // assertTrue(result.isValid)
-        assertTrue(true) // placeholder until TODO above is filled in
+    fun `validate with the required fields filled in returns valid`() {
+        val form = {{entity_name}}FormData({{#each required_strings}}{{this}} = "sample"{{#unless @last}}, {{/unless}}{{/each}})
+        assertTrue(validator.validate(form).isValid)
     }
 
     @Test
@@ -984,13 +982,24 @@ pub const VIEWMODEL_TEST_TEMPLATE: &str = r#"package {{package}}
 
 import {{base_package}}.{{module_lower}}.domain.entity.{{entity_name}}
 import {{base_package}}.{{module_lower}}.presentation.state.{{entity_name}}ListViewModel
-import com.bersihir.core.test.FakeCrudRepository
-import com.bersihir.core.usecase.toUseCases
-import com.bersihir.core.viewmodel.CrudListIntent
-import com.bersihir.core.viewmodel.CrudListEffect
-import com.bersihir.domain.types.NetworkError
-import com.bersihir.domain.types.Result
+import {{framework base_package}}.core.test.FakeCrudRepository
+import {{framework base_package}}.core.usecase.toUseCases
+import {{framework base_package}}.core.viewmodel.CrudListEffect
+import {{framework base_package}}.core.viewmodel.CrudListIntent
+import {{framework base_package}}.domain.types.NetworkError
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -1001,16 +1010,37 @@ import kotlin.test.assertTrue
 /**
  * Unit tests for [{{entity_name}}ListViewModel].
  *
- * Uses [FakeCrudRepository] for deterministic, synchronous control over repository responses.
- * Generated stub — fill in entity construction and specific state assertions.
+ * Uses [FakeCrudRepository] for deterministic control over repository responses.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class {{entity_name}}ListViewModelTest {
 
-    // Reuse idExtractor: adjust field name if primary key differs from '{{primary_key_field}}'
     private val fakeRepo = FakeCrudRepository<{{entity_name}}>(
         idExtractor = { it.{{primary_key_field}} }
     )
-    private val viewModel = {{entity_name}}ListViewModel(fakeRepo.toUseCases())
+
+    // Created on first use, after the main dispatcher is in place: a view model may run on it.
+    private val viewModel by lazy { {{entity_name}}ListViewModel(fakeRepo.toUseCases()) }
+
+    @BeforeTest
+    fun installMainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @AfterTest
+    fun removeMainDispatcher() = Dispatchers.resetMain()
+
+    private fun sample(id: String): {{entity_name}} =
+        Json { explicitNulls = false }.decodeFromString("""{{{sample_json}}}""")
+
+    // The view model handles an intent in its own scope, on real threads, so the tests wait in
+    // real time for the outcome; the virtual clock of runTest would skip the wait.
+    private suspend fun <T> inRealTime(block: suspend () -> T): T =
+        withContext(Dispatchers.Default) { withTimeout(5_000) { block() } }
+
+    private suspend fun awaitLoad() = inRealTime {
+        while (fakeRepo.findAllCallCount == 0 || viewModel.currentState.run { isLoading || isRefreshing }) delay(5)
+    }
+
+    private suspend fun awaitEffect(): CrudListEffect = inRealTime { viewModel.effect.first() }
 
     // -------------------------------------------------------------------------
     // Initial state
@@ -1030,14 +1060,19 @@ class {{entity_name}}ListViewModelTest {
     @Test
     fun `Load with empty repo keeps items empty`() = runTest {
         viewModel.onIntent(CrudListIntent.Load)
+        awaitLoad()
         assertTrue(viewModel.currentState.items.isEmpty())
         assertFalse(viewModel.currentState.isLoading)
+        assertNull(viewModel.currentState.error)
     }
 
     @Test
-    fun `Load triggers findAll on repository`() = runTest {
+    fun `Load shows the items of the repository`() = runTest {
+        fakeRepo.items += sample("item-1")
         viewModel.onIntent(CrudListIntent.Load)
+        awaitLoad()
         assertEquals(1, fakeRepo.findAllCallCount)
+        assertEquals(listOf("item-1"), viewModel.currentState.items.map { it.{{primary_key_field}} })
     }
 
     // -------------------------------------------------------------------------
@@ -1047,6 +1082,8 @@ class {{entity_name}}ListViewModelTest {
     @Test
     fun `Refresh resets page to 1`() = runTest {
         viewModel.onIntent(CrudListIntent.Refresh)
+        awaitLoad()
+        assertEquals(1, fakeRepo.findAllCallCount)
         assertEquals(1, viewModel.currentState.page)
     }
 
@@ -1056,17 +1093,18 @@ class {{entity_name}}ListViewModelTest {
 
     @Test
     fun `Delete intent calls delete on repository`() = runTest {
+        fakeRepo.items += sample("test-id")
         viewModel.onIntent(CrudListIntent.Delete("test-id"))
+        assertEquals(CrudListEffect.DeleteSuccess, awaitEffect())
         assertEquals(1, fakeRepo.deleteCallCount)
         assertEquals("test-id", fakeRepo.lastDeletedId)
     }
 
     @Test
-    fun `Delete on non-existent id sets error state`() = runTest {
+    fun `Delete on non-existent id shows an error`() = runTest {
         viewModel.onIntent(CrudListIntent.Delete("missing-id"))
-        // Repository returns NotFound — ViewModel may expose error or emit effect
-        // assertIs<NetworkError.NotFound>(viewModel.currentState.error)
-        assertTrue(true) // adjust assertion based on ViewModel error handling
+        val effect = assertIs<CrudListEffect.ShowError>(awaitEffect())
+        assertIs<NetworkError.NotFound>(effect.error)
     }
 
     // -------------------------------------------------------------------------
@@ -1078,9 +1116,8 @@ class {{entity_name}}ListViewModelTest {
         fakeRepo.shouldFail = true
         fakeRepo.errorOverride = NetworkError.ServerError(statusCode = 500)
         viewModel.onIntent(CrudListIntent.Load)
-        // ViewModel should surface the error
-        // assertIs<NetworkError.ServerError>(viewModel.currentState.error)
-        assertTrue(true) // adjust assertion based on ViewModel error handling
+        awaitLoad()
+        assertIs<NetworkError.ServerError>(viewModel.currentState.error)
     }
 }
 "#;
@@ -1090,7 +1127,7 @@ pub const API_CLIENT_TEST_TEMPLATE: &str = r#"package {{package}}
 
 import {{base_package}}.{{module_lower}}.infrastructure.api.{{entity_name}}ApiClient
 import {{base_package}}.{{module_lower}}.domain.entity.{{entity_name}}
-import com.bersihir.domain.types.Result
+import {{framework base_package}}.domain.types.Result
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -1108,7 +1145,6 @@ import kotlin.test.assertIs
  * Mock HTTP tests for [{{entity_name}}ApiClient].
  *
  * Uses Ktor's [MockEngine] to simulate server responses without a real network.
- * Generated stub — adjust JSON payloads to match the real backend contract.
  */
 class {{entity_name}}ApiClientTest {
 
@@ -1132,14 +1168,15 @@ class {{entity_name}}ApiClientTest {
         }
     }
 
+    private fun sampleJson(id: String) = """{{{sample_json}}}"""
+
     // -------------------------------------------------------------------------
     // getById
     // -------------------------------------------------------------------------
 
     @Test
     fun `getById returns Success on 200`() = runTest {
-        // TODO: replace null fields with real values matching your entity
-        val body = """{"success":true,"data":{"{{primary_key_field}}":"test-id"{{#each fields}}{{#unless is_primary_key}},"{{name}}":null{{/unless}}{{/each}}}}"""
+        val body = """{"success":true,"data":${sampleJson("test-id")}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getById("test-id")
         assertIs<Result.Success<{{entity_name}}>>(result)
@@ -1151,7 +1188,7 @@ class {{entity_name}}ApiClientTest {
 
     @Test
     fun `getAll returns empty paginated list`() = runTest {
-        val body = """{"success":true,"data":[],"meta":{"total":0,"page":1,"limit":20,"totalPages":0,"hasNext":false,"hasPrev":false}}"""
+        val body = """{"success":true,"data":[],"meta":{"total":0,"page":1,"limit":20,"total_pages":0}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)
@@ -1159,8 +1196,7 @@ class {{entity_name}}ApiClientTest {
 
     @Test
     fun `getAll with items returns populated list`() = runTest {
-        // TODO: populate data array with a real entity JSON payload
-        val body = """{"success":true,"data":[{"{{primary_key_field}}":"item-1"{{#each fields}}{{#unless is_primary_key}},"{{name}}":null{{/unless}}{{/each}}}],"meta":{"total":1,"page":1,"limit":20,"totalPages":1,"hasNext":false,"hasPrev":false}}"""
+        val body = """{"success":true,"data":[${sampleJson("item-1")}],"meta":{"total":1,"page":1,"limit":20,"total_pages":1}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)
@@ -1188,7 +1224,7 @@ class {{entity_name}}ApiClientTest {
 
 /// Offline sync handler template — implements SyncEntityHandler for one entity.
 ///
-/// The generated stub handles standard CRUD push/pull operations and is fully
+/// The generated handler sends the standard CRUD operations and is fully
 /// generator-owned (marker-free, overwritten on every regen). Entity-specific
 /// operations (e.g. state transitions) are added by hand-writing the handler and
 /// disabling the `sync` target for that app.
