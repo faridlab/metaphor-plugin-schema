@@ -205,18 +205,17 @@ fn generate_sync_handler(
 
     let package = format!("{}.{}.infrastructure.sync", base_package, module_lower);
     let entity_package = format!("{}.{}.domain.entity", base_package, module_lower);
-    let mapper_package = format!("{}.{}.application.mappers", base_package, module_lower);
     let api_package = format!("{}.{}.infrastructure.api", base_package, module_lower);
 
     let data = SyncHandlerData {
         base_package: base_package.clone(),
         package,
         entity_package,
-        mapper_package,
         api_package,
         entity_name: entity_name.clone(),
         entity_name_lowercase,
         collection,
+        primary_key_field: generator.primary_key_property(model),
         module_lower,
     };
 
@@ -367,11 +366,11 @@ struct SyncHandlerData {
     base_package: String,
     package: String,
     entity_package: String,
-    mapper_package: String,
     api_package: String,
     entity_name: String,
     entity_name_lowercase: String,
     collection: String,
+    primary_key_field: String,
     module_lower: String,
 }
 

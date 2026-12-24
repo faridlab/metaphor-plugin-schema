@@ -71,6 +71,60 @@ fn assert_contains(content: &str, expected: &str) {
 }
 
 #[test]
+fn offline_repository_sends_creates_updates_and_filtered_reads() {
+    let repository = generate(
+        GenerationTarget::OfflineRepositories,
+        "OfflineTaskRepository.kt",
+    );
+    assert_contains(
+        &repository,
+        "override suspend fun createInApi(entity: Task): Result<Task> = api.create(entity)",
+    );
+    assert_contains(
+        &repository,
+        "override suspend fun updateInApi(id: String, entity: Task): Result<Task> =\n        api.update(id, entity)",
+    );
+    assert_contains(
+        &repository,
+        "override suspend fun fetchFilteredListFromApi(",
+    );
+    assert_contains(&repository, "filters = filters)");
+}
+
+#[test]
+fn sync_handler_sends_every_queued_write_with_its_idempotency_key() {
+    let handler = generate(GenerationTarget::Sync, "TaskSyncHandler.kt");
+    assert_contains(
+        &handler,
+        "apiClient.create(decode(payload), idempotencyKey).map { PushResult(serverId = it.id) }",
+    );
+    assert_contains(
+        &handler,
+        "apiClient.update(entityId, decode(payload), idempotencyKey).map { PushResult() }",
+    );
+    assert_contains(
+        &handler,
+        "apiClient.delete(entityId, idempotencyKey).map { PushResult() }",
+    );
+    // The overload the sync engine calls.
+    assert_contains(
+        &handler,
+        "        idempotencyKey: String,\n    ): Result<PushResult> = send(operation, entityId, payload, idempotencyKey)",
+    );
+    assert_contains(&handler, "explicitNulls = false");
+}
+
+#[test]
+fn sync_handler_reports_an_operation_it_cannot_send() {
+    let handler = generate(GenerationTarget::Sync, "TaskSyncHandler.kt");
+    assert_contains(&handler, "else -> Result.Error(");
+    assert!(
+        !handler.contains("Result.Success(PushResult())"),
+        "no operation may succeed without a request:\n{handler}"
+    );
+}
+
+#[test]
 fn api_path_names_the_module() {
     let client = generate(GenerationTarget::ApiClients, "TaskApiClient.kt");
     assert_contains(&client, r#"basePath = "$baseUrl/api/v1/tasks/tasks""#);

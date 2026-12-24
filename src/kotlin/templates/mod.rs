@@ -235,8 +235,9 @@ class {{entity_name}}ApiClient(
 /// Offline-first repository template — wraps an API client with cache-first
 /// reads, cache-aware writes, and offline fallback by extending
 /// `OfflineFirstRepository<T>`. Hooks (`fetchOneFromApi`, `fetchListFromApi`,
-/// `deleteFromApi`, JSON serialize/deserialize) are wired directly to the
-/// matching `<Entity>ApiClient`.
+/// `fetchFilteredListFromApi`, `createInApi`, `updateInApi`, `deleteFromApi`,
+/// JSON serialize/deserialize) are wired directly to the matching
+/// `<Entity>ApiClient`.
 ///
 /// Delta-sync is intentionally NOT generated. To opt in, extend the API
 /// client's `getAll` to accept an `updatedSince: String?` parameter and
@@ -260,7 +261,7 @@ import kotlinx.serialization.encodeToString
  * Offline-first repository for [{{entity_name}}].
  *
  * Wraps [{{entity_name}}ApiClient] with cache-first reads, cache-aware writes
- * (delete invalidates the per-id and list caches), and offline fallback —
+ * (create, update and delete invalidate the caches they change), and offline fallback —
  * the inherited [OfflineFirstRepository] handles all of that.
  *
  * ## TTL
@@ -305,6 +306,16 @@ class Offline{{entity_name}}Repository(
     override suspend fun fetchOneFromApi(id: String): Result<{{entity_name}}> = api.getById(id)
     override suspend fun fetchListFromApi(page: Int, limit: Int, sortBy: String, sortDesc: Boolean) =
         api.getAll(page = page, limit = limit, sortBy = sortBy, sortDesc = sortDesc)
+    override suspend fun fetchFilteredListFromApi(
+        page: Int,
+        limit: Int,
+        sortBy: String,
+        sortDesc: Boolean,
+        filters: Map<String, String>,
+    ) = api.getAll(page = page, limit = limit, sortBy = sortBy, sortDesc = sortDesc, filters = filters)
+    override suspend fun createInApi(entity: {{entity_name}}): Result<{{entity_name}}> = api.create(entity)
+    override suspend fun updateInApi(id: String, entity: {{entity_name}}): Result<{{entity_name}}> =
+        api.update(id, entity)
     override suspend fun deleteFromApi(id: String): Result<Unit> = api.delete(id)
     override fun serializeOne(item: {{entity_name}}): String = json.encodeToString(item)
     override fun deserializeOne(jsonStr: String): {{entity_name}} = json.decodeFromString(jsonStr)
@@ -1184,8 +1195,8 @@ class {{entity_name}}ApiClientTest {
 pub const SYNC_HANDLER_TEMPLATE: &str = r#"package {{package}}
 
 import {{entity_package}}.{{entity_name}}
-import {{mapper_package}}.{{entity_name}}FormData
 import {{api_package}}.{{entity_name}}ApiClient
+import {{framework base_package}}.domain.types.NetworkError
 import {{framework base_package}}.domain.types.Result
 import {{framework base_package}}.infrastructure.sync.PullResult
 import {{framework base_package}}.infrastructure.sync.PushResult
@@ -1214,7 +1225,9 @@ class {{entity_name}}SyncHandler(
 
     override val entityType: String = "{{collection}}"
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    // A queued change may leave out its empty optional fields; explicitNulls = false reads
+    // them as null instead of refusing the change.
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
 
     // -------------------------------------------------------------------------
     // Push — outbox → server
@@ -1223,45 +1236,42 @@ class {{entity_name}}SyncHandler(
     /**
      * Push a single outbox mutation to the server.
      *
-     * Dispatches on [operation]: "CREATE", "UPDATE", "DELETE".
-     * Add entity-specific operations (e.g. "TRANSITION") in a custom file.
+     * Dispatches on [operation]: "CREATE", "UPDATE", "DELETE". For the first two, [payload] is
+     * the serialized [{{entity_name}}]. Any other operation is an error, so that a change this
+     * handler cannot send is reported instead of being dropped from the queue.
      */
     override suspend fun push(
         operation: String,
         entityId: String,
         payload: String,
-    ): Result<PushResult> {
-        return when (operation) {
-            "CREATE" -> {
-                // TODO: decode payload and call entity-specific create endpoint.
-                // The generated API client delegates create to a custom extension.
-                // Example:
-                //   val form = json.decodeFromString<{{entity_name}}FormData>(payload)
-                //   when (val r = apiClient.create(form)) {
-                //       is Result.Success -> Result.Success(PushResult(serverId = r.data.id))
-                //       is Result.Error   -> Result.Error(r.error)
-                //   }
-                Result.Success(PushResult()) // no-op stub — hand-write the handler to implement CREATE push
-            }
-            "UPDATE" -> {
-                // TODO: decode payload and call entity-specific update endpoint.
-                // Example:
-                //   val form = json.decodeFromString<{{entity_name}}FormData>(payload)
-                //   when (val r = apiClient.update(entityId, form)) {
-                //       is Result.Success -> Result.Success(PushResult(serverId = r.data.id))
-                //       is Result.Error   -> Result.Error(r.error)
-                //   }
-                Result.Success(PushResult()) // no-op stub — hand-write the handler to implement UPDATE push
-            }
-            "DELETE" -> {
-                when (val r = apiClient.delete(entityId)) {
-                    is Result.Success -> Result.Success(PushResult())
-                    is Result.Error   -> Result.Error(r.error)
-                }
-            }
-            else -> Result.Success(PushResult())
-        }
+    ): Result<PushResult> = send(operation, entityId, payload, idempotencyKey = null)
+
+    /** As above; [idempotencyKey] lets the server recognise a change that is sent again. */
+    override suspend fun push(
+        operation: String,
+        entityId: String,
+        payload: String,
+        idempotencyKey: String,
+    ): Result<PushResult> = send(operation, entityId, payload, idempotencyKey)
+
+    private suspend fun send(
+        operation: String,
+        entityId: String,
+        payload: String,
+        idempotencyKey: String?,
+    ): Result<PushResult> = when (operation) {
+        "CREATE" ->
+            apiClient.create(decode(payload), idempotencyKey).map { PushResult(serverId = it.{{primary_key_field}}) }
+        "UPDATE" -> apiClient.update(entityId, decode(payload), idempotencyKey).map { PushResult() }
+        "DELETE" -> apiClient.delete(entityId, idempotencyKey).map { PushResult() }
+        else -> Result.Error(
+            NetworkError.UnknownError(
+                IllegalArgumentException("$entityType: unsupported sync operation '$operation'")
+            )
+        )
     }
+
+    private fun decode(payload: String): {{entity_name}} = json.decodeFromString(payload)
 
     // -------------------------------------------------------------------------
     // Pull — server → local

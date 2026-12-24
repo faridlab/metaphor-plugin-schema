@@ -67,6 +67,14 @@ impl MobileGenerator {
         }
     }
 
+    /// Kotlin property name of the model's primary key, `id` when it declares none.
+    pub(crate) fn primary_key_property(&self, model: &crate::ast::Model) -> String {
+        model.primary_key().map_or_else(
+            || "id".to_string(),
+            |f| self.type_mapper.to_kotlin_property_name(&f.name),
+        )
+    }
+
     /// True base package (hand-written framework root), e.g. `com.bersihir`.
     /// Strips the trailing `.generated` segment from [`Self::package_name`].
     pub fn framework_package(&self) -> String {
