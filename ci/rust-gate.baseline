@@ -4,8 +4,8 @@ options=per-folder
 fmt_files=58
 clippy_errors=0
 clippy_warnings=126
-clippy_pedantic=4264
-unwrap_expect=7760
+clippy_pedantic=4255
+unwrap_expect=7758
 # Per folder and lint: <folder>\t<lint>\t<count>. Rows named generated:<folder> count
 # generated files; fix those in the generator and regenerate, never by hand.
 generated:src/commands	clippy::manual_let_else	1
@@ -130,7 +130,7 @@ src/generators	clippy::unnecessary_wraps	58
 src/generators	clippy::unnested_or_patterns	10
 src/generators	clippy::unreadable_literal	8
 src/generators	clippy::unused_self	122
-src/generators	clippy::unwrap_used	7619
+src/generators	clippy::unwrap_used	7617
 src/generators	clippy::used_underscore_binding	2
 src/generators	dead_code	2
 src/generators	gate::rustfmt	14
@@ -151,13 +151,12 @@ src/kotlin	clippy::allow_attributes_without_reason	1
 src/kotlin	clippy::assert_is_empty	1
 src/kotlin	clippy::assigning_clones	2
 src/kotlin	clippy::default_trait_access	19
-src/kotlin	clippy::doc_markdown	61
+src/kotlin	clippy::doc_markdown	57
 src/kotlin	clippy::doc_overindented_list_items	1
-src/kotlin	clippy::implicit_clone	1
 src/kotlin	clippy::items_after_statements	3
 src/kotlin	clippy::items_after_test_module	1
 src/kotlin	clippy::let_underscore_must_use	2
-src/kotlin	clippy::map_unwrap_or	9
+src/kotlin	clippy::map_unwrap_or	6
 src/kotlin	clippy::match_same_arms	7
 src/kotlin	clippy::missing_errors_doc	22
 src/kotlin	clippy::must_use_candidate	33
@@ -167,7 +166,7 @@ src/kotlin	clippy::redundant_closure_for_method_calls	1
 src/kotlin	clippy::struct_excessive_bools	3
 src/kotlin	clippy::too_many_lines	3
 src/kotlin	clippy::trivially_copy_pass_by_ref	1
-src/kotlin	clippy::uninlined_format_args	120
+src/kotlin	clippy::uninlined_format_args	119
 src/kotlin	clippy::unnecessary_wraps	1
 src/merge	clippy::doc_markdown	8
 src/merge	clippy::format_push_string	8
