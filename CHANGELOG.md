@@ -7,6 +7,28 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Changed
+
+- **Generated Kotlin API clients call `/api/v1/{module}/{collection}`**, as the backend mounts them and the web
+  client already did; they used to leave the module out. The product's own module (the primary module of the run,
+  owned by a project that is not `type: module`) stays at `/api/v1/{collection}`.
+- **Generated Kotlin forms leave out what the server sets** (`created_at`, `updated_at`, `deleted_at`, audit
+  `metadata`). They were required, so a normal create was refused. `<Entity>FormData` loses these parameters.
+
+### Fixed
+
+- **Generated Kotlin sync handlers send queued creates and updates.** They reported success without a request, so
+  changes made offline were lost. A create returns the server's id, every write carries the queue entry's
+  idempotency key, and an unknown operation is an error. Needs `create`, `update` and `delete` with an
+  `idempotencyKey` on the app's `BaseCrudApiClient`, and the matching `push` overload on `SyncEntityHandler`; an
+  app with older base classes keeps `sync` and `offlinerepositories` in `disabled_targets`.
+- **Generated Kotlin offline repositories support create, update and filtered lists**, through the `createInApi`,
+  `updateInApi` and `fetchFilteredListFromApi` hooks of `OfflineFirstRepository`.
+- **Generated Kotlin tests are compiled, and pass.** With an output of `commonMain/kotlin` they were written to
+  `commonMain/commonTest`, which nothing compiles; they now go to `src/commonTest/kotlin`, and the next run removes
+  the old copies. They import the framework from the app's own package, answer with the JSON the backend sends, and
+  wait for the ViewModel before asserting.
+
 ## [0.47.0] - 2026-12-17
 
 ### Changed
