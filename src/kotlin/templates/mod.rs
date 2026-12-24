@@ -1186,9 +1186,12 @@ class {{entity_name}}ApiClientTest {
     // getAll
     // -------------------------------------------------------------------------
 
+    // The page count is spelled both ways: the framework sends `total_pages`, while a service
+    // that camelCases its responses sends `totalPages`. The app's PaginationMeta reads one of them.
+
     @Test
     fun `getAll returns empty paginated list`() = runTest {
-        val body = """{"success":true,"data":[],"meta":{"total":0,"page":1,"limit":20,"total_pages":0}}"""
+        val body = """{"success":true,"data":[],"meta":{"total":0,"page":1,"limit":20,"total_pages":0,"totalPages":0}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)
@@ -1196,7 +1199,7 @@ class {{entity_name}}ApiClientTest {
 
     @Test
     fun `getAll with items returns populated list`() = runTest {
-        val body = """{"success":true,"data":[${sampleJson("item-1")}],"meta":{"total":1,"page":1,"limit":20,"total_pages":1}}"""
+        val body = """{"success":true,"data":[${sampleJson("item-1")}],"meta":{"total":1,"page":1,"limit":20,"total_pages":1,"totalPages":1}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)

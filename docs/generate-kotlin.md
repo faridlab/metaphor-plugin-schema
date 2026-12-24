@@ -302,8 +302,10 @@ The generated Kotlin code uses these libraries:
   `BaseCrudApiClient` / `OfflineFirstRepository`); the generator no longer emits
   a copy. Generated clients import them from the true base package
   (`<base>.infrastructure.pagination.…`, via the `{{framework base_package}}`
-  helper). The backend sends their metadata in snake_case (`total_pages`), unlike
-  entity fields, so these types need `@SerialName`.
+  helper). The framework sends their metadata in snake_case (`total_pages`), unlike
+  entity fields, so these types need `@SerialName`, except in the app of a service
+  that camelCases its responses. The generated API client tests answer with both
+  spellings, so they pass in either app.
 
 ### Offline-First Repositories
 

@@ -152,8 +152,8 @@ fn generated_tests_import_the_framework_from_the_apps_own_package() {
 #[test]
 fn api_client_test_answers_with_what_the_server_sends() {
     let test = generate(GenerationTarget::Tests, "TaskApiClientTest.kt");
-    assert_contains(&test, r#""total_pages":1"#);
-    assert!(!test.contains("totalPages"), "{test}");
+    // A service may camelCase its responses, and its app then reads the other spelling.
+    assert_contains(&test, r#""total_pages":1,"totalPages":1"#);
     // Required fields hold a value of their own type, optional ones are null.
     assert_contains(
         &test,
