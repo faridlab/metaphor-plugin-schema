@@ -220,7 +220,7 @@ class {{entity_name}}ApiClient(
     baseUrl: String
 ) : BaseCrudApiClient<{{entity_name}}>(httpClient, baseUrl) {
 
-    override val basePath = "$baseUrl/api/v1/{{collection}}"
+    override val basePath = "$baseUrl/api/v1{{api_module_path}}/{{collection}}"
 
     override suspend fun deserializeOne(response: HttpResponse): {{entity_name}} {
         val wrapped: BackendSingleResponse<{{entity_name}}> = response.body()
@@ -235,8 +235,9 @@ class {{entity_name}}ApiClient(
 /// Offline-first repository template — wraps an API client with cache-first
 /// reads, cache-aware writes, and offline fallback by extending
 /// `OfflineFirstRepository<T>`. Hooks (`fetchOneFromApi`, `fetchListFromApi`,
-/// `deleteFromApi`, JSON serialize/deserialize) are wired directly to the
-/// matching `<Entity>ApiClient`.
+/// `fetchFilteredListFromApi`, `createInApi`, `updateInApi`, `deleteFromApi`,
+/// JSON serialize/deserialize) are wired directly to the matching
+/// `<Entity>ApiClient`.
 ///
 /// Delta-sync is intentionally NOT generated. To opt in, extend the API
 /// client's `getAll` to accept an `updatedSince: String?` parameter and
@@ -260,7 +261,7 @@ import kotlinx.serialization.encodeToString
  * Offline-first repository for [{{entity_name}}].
  *
  * Wraps [{{entity_name}}ApiClient] with cache-first reads, cache-aware writes
- * (delete invalidates the per-id and list caches), and offline fallback —
+ * (create, update and delete invalidate the caches they change), and offline fallback —
  * the inherited [OfflineFirstRepository] handles all of that.
  *
  * ## TTL
@@ -305,6 +306,16 @@ class Offline{{entity_name}}Repository(
     override suspend fun fetchOneFromApi(id: String): Result<{{entity_name}}> = api.getById(id)
     override suspend fun fetchListFromApi(page: Int, limit: Int, sortBy: String, sortDesc: Boolean) =
         api.getAll(page = page, limit = limit, sortBy = sortBy, sortDesc = sortDesc)
+    override suspend fun fetchFilteredListFromApi(
+        page: Int,
+        limit: Int,
+        sortBy: String,
+        sortDesc: Boolean,
+        filters: Map<String, String>,
+    ) = api.getAll(page = page, limit = limit, sortBy = sortBy, sortDesc = sortDesc, filters = filters)
+    override suspend fun createInApi(entity: {{entity_name}}): Result<{{entity_name}}> = api.create(entity)
+    override suspend fun updateInApi(id: String, entity: {{entity_name}}): Result<{{entity_name}}> =
+        api.update(id, entity)
     override suspend fun deleteFromApi(id: String): Result<Unit> = api.delete(id)
     override fun serializeOne(item: {{entity_name}}): String = json.encodeToString(item)
     override fun deserializeOne(jsonStr: String): {{entity_name}} = json.decodeFromString(jsonStr)
@@ -619,7 +630,7 @@ typealias {{entity_name}}ListDTO = ListDTO<{{entity_name}}DTO>
 
 data class {{entity_name}}FormData(
 {{#each fields}}
-{{#unless is_primary_key}}
+{{#unless server_value}}
     val {{name}}: {{{kotlin_type_non_nullable}}}{{#if form_is_nullable}}?{{/if}} = {{{form_default_value}}},
 {{/unless}}
 {{/each}}
@@ -656,8 +667,8 @@ class {{entity_name}}Mapper : BaseEntityMapper<{{entity_name}}, {{entity_name}}D
 
     override fun toEntity(formData: {{entity_name}}FormData): {{entity_name}} = {{entity_name}}(
 {{#each fields}}
-{{#if is_primary_key}}
-        {{name}} = "", // Assigned by backend
+{{#if server_value}}
+        {{name}} = {{{server_value}}}, // Assigned by backend
 {{else}}
         {{name}} = formData.{{name}}{{#if form_is_nullable}}{{#unless is_nullable}}.required("{{name}}"){{/unless}}{{/if}},
 {{/if}}
@@ -694,7 +705,7 @@ class {{entity_name}}Validator : BaseEntityValidator<{{entity_name}}FormData>() 
     override fun validate(formData: {{entity_name}}FormData): ValidationResult {
         val errors = buildErrors(
 {{#each fields}}
-{{#unless is_primary_key}}
+{{#unless server_value}}
 {{#if (eq kotlin_type_non_nullable "String")}}
 {{#unless is_nullable}}
             "{{name}}" to applyRules(formData.{{name}}, requiredString("{{name}}")),
@@ -918,13 +929,13 @@ pub const VALIDATOR_TEST_TEMPLATE: &str = r#"package {{package}}
 import {{base_package}}.{{module_lower}}.application.validators.{{entity_name}}Validator
 import {{base_package}}.{{module_lower}}.application.mappers.{{entity_name}}FormData
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
  * Unit tests for [{{entity_name}}Validator].
  *
- * Generated stub — add field-specific assertions once validation rules are known.
  * Validator resides at: application/{{module_lower}}/validators/{{entity_name}}Validator.kt
  */
 class {{entity_name}}ValidatorTest {
@@ -938,21 +949,19 @@ class {{entity_name}}ValidatorTest {
         assertTrue(result.isValid || !result.isValid)
     }
 
+{{#if required_strings}}
     @Test
-    fun `validate with default FormData reports invalid when required fields are blank`() {
+    fun `validate with default FormData reports the blank required fields`() {
         val result = validator.validate({{entity_name}}FormData())
-        // Adjust this assertion once required fields are defined
-        // assertFalse(result.isValid)
-        assertTrue(result.isValid || !result.isValid)
+        assertFalse(result.isValid)
+        assertEquals(setOf({{#each required_strings}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}}), result.errors.keys)
     }
 
+{{/if}}
     @Test
-    fun `validate with populated FormData returns valid`() {
-        // TODO: construct a fully-populated FormData with real values
-        // val form = {{entity_name}}FormData({{#each fields}}{{#unless is_nullable}}{{#unless is_primary_key}}{{name}} = {{form_default_value}}{{#unless @last}}, {{/unless}}{{/unless}}{{/unless}}{{/each}})
-        // val result = validator.validate(form)
-        // assertTrue(result.isValid)
-        assertTrue(true) // placeholder until TODO above is filled in
+    fun `validate with the required fields filled in returns valid`() {
+        val form = {{entity_name}}FormData({{#each required_strings}}{{this}} = "sample"{{#unless @last}}, {{/unless}}{{/each}})
+        assertTrue(validator.validate(form).isValid)
     }
 
     @Test
@@ -973,13 +982,24 @@ pub const VIEWMODEL_TEST_TEMPLATE: &str = r#"package {{package}}
 
 import {{base_package}}.{{module_lower}}.domain.entity.{{entity_name}}
 import {{base_package}}.{{module_lower}}.presentation.state.{{entity_name}}ListViewModel
-import com.bersihir.core.test.FakeCrudRepository
-import com.bersihir.core.usecase.toUseCases
-import com.bersihir.core.viewmodel.CrudListIntent
-import com.bersihir.core.viewmodel.CrudListEffect
-import com.bersihir.domain.types.NetworkError
-import com.bersihir.domain.types.Result
+import {{framework base_package}}.core.test.FakeCrudRepository
+import {{framework base_package}}.core.usecase.toUseCases
+import {{framework base_package}}.core.viewmodel.CrudListEffect
+import {{framework base_package}}.core.viewmodel.CrudListIntent
+import {{framework base_package}}.domain.types.NetworkError
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -990,16 +1010,37 @@ import kotlin.test.assertTrue
 /**
  * Unit tests for [{{entity_name}}ListViewModel].
  *
- * Uses [FakeCrudRepository] for deterministic, synchronous control over repository responses.
- * Generated stub — fill in entity construction and specific state assertions.
+ * Uses [FakeCrudRepository] for deterministic control over repository responses.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class {{entity_name}}ListViewModelTest {
 
-    // Reuse idExtractor: adjust field name if primary key differs from '{{primary_key_field}}'
     private val fakeRepo = FakeCrudRepository<{{entity_name}}>(
         idExtractor = { it.{{primary_key_field}} }
     )
-    private val viewModel = {{entity_name}}ListViewModel(fakeRepo.toUseCases())
+
+    // Created on first use, after the main dispatcher is in place: a view model may run on it.
+    private val viewModel by lazy { {{entity_name}}ListViewModel(fakeRepo.toUseCases()) }
+
+    @BeforeTest
+    fun installMainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @AfterTest
+    fun removeMainDispatcher() = Dispatchers.resetMain()
+
+    private fun sample(id: String): {{entity_name}} =
+        Json { explicitNulls = false }.decodeFromString("""{{{sample_json}}}""")
+
+    // The view model handles an intent in its own scope, on real threads, so the tests wait in
+    // real time for the outcome; the virtual clock of runTest would skip the wait.
+    private suspend fun <T> inRealTime(block: suspend () -> T): T =
+        withContext(Dispatchers.Default) { withTimeout(5_000) { block() } }
+
+    private suspend fun awaitLoad() = inRealTime {
+        while (fakeRepo.findAllCallCount == 0 || viewModel.currentState.run { isLoading || isRefreshing }) delay(5)
+    }
+
+    private suspend fun awaitEffect(): CrudListEffect = inRealTime { viewModel.effect.first() }
 
     // -------------------------------------------------------------------------
     // Initial state
@@ -1019,14 +1060,19 @@ class {{entity_name}}ListViewModelTest {
     @Test
     fun `Load with empty repo keeps items empty`() = runTest {
         viewModel.onIntent(CrudListIntent.Load)
+        awaitLoad()
         assertTrue(viewModel.currentState.items.isEmpty())
         assertFalse(viewModel.currentState.isLoading)
+        assertNull(viewModel.currentState.error)
     }
 
     @Test
-    fun `Load triggers findAll on repository`() = runTest {
+    fun `Load shows the items of the repository`() = runTest {
+        fakeRepo.items += sample("item-1")
         viewModel.onIntent(CrudListIntent.Load)
+        awaitLoad()
         assertEquals(1, fakeRepo.findAllCallCount)
+        assertEquals(listOf("item-1"), viewModel.currentState.items.map { it.{{primary_key_field}} })
     }
 
     // -------------------------------------------------------------------------
@@ -1036,6 +1082,8 @@ class {{entity_name}}ListViewModelTest {
     @Test
     fun `Refresh resets page to 1`() = runTest {
         viewModel.onIntent(CrudListIntent.Refresh)
+        awaitLoad()
+        assertEquals(1, fakeRepo.findAllCallCount)
         assertEquals(1, viewModel.currentState.page)
     }
 
@@ -1045,17 +1093,18 @@ class {{entity_name}}ListViewModelTest {
 
     @Test
     fun `Delete intent calls delete on repository`() = runTest {
+        fakeRepo.items += sample("test-id")
         viewModel.onIntent(CrudListIntent.Delete("test-id"))
+        assertEquals(CrudListEffect.DeleteSuccess, awaitEffect())
         assertEquals(1, fakeRepo.deleteCallCount)
         assertEquals("test-id", fakeRepo.lastDeletedId)
     }
 
     @Test
-    fun `Delete on non-existent id sets error state`() = runTest {
+    fun `Delete on non-existent id shows an error`() = runTest {
         viewModel.onIntent(CrudListIntent.Delete("missing-id"))
-        // Repository returns NotFound — ViewModel may expose error or emit effect
-        // assertIs<NetworkError.NotFound>(viewModel.currentState.error)
-        assertTrue(true) // adjust assertion based on ViewModel error handling
+        val effect = assertIs<CrudListEffect.ShowError>(awaitEffect())
+        assertIs<NetworkError.NotFound>(effect.error)
     }
 
     // -------------------------------------------------------------------------
@@ -1067,9 +1116,8 @@ class {{entity_name}}ListViewModelTest {
         fakeRepo.shouldFail = true
         fakeRepo.errorOverride = NetworkError.ServerError(statusCode = 500)
         viewModel.onIntent(CrudListIntent.Load)
-        // ViewModel should surface the error
-        // assertIs<NetworkError.ServerError>(viewModel.currentState.error)
-        assertTrue(true) // adjust assertion based on ViewModel error handling
+        awaitLoad()
+        assertIs<NetworkError.ServerError>(viewModel.currentState.error)
     }
 }
 "#;
@@ -1079,7 +1127,7 @@ pub const API_CLIENT_TEST_TEMPLATE: &str = r#"package {{package}}
 
 import {{base_package}}.{{module_lower}}.infrastructure.api.{{entity_name}}ApiClient
 import {{base_package}}.{{module_lower}}.domain.entity.{{entity_name}}
-import com.bersihir.domain.types.Result
+import {{framework base_package}}.domain.types.Result
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -1097,7 +1145,6 @@ import kotlin.test.assertIs
  * Mock HTTP tests for [{{entity_name}}ApiClient].
  *
  * Uses Ktor's [MockEngine] to simulate server responses without a real network.
- * Generated stub — adjust JSON payloads to match the real backend contract.
  */
 class {{entity_name}}ApiClientTest {
 
@@ -1121,14 +1168,15 @@ class {{entity_name}}ApiClientTest {
         }
     }
 
+    private fun sampleJson(id: String) = """{{{sample_json}}}"""
+
     // -------------------------------------------------------------------------
     // getById
     // -------------------------------------------------------------------------
 
     @Test
     fun `getById returns Success on 200`() = runTest {
-        // TODO: replace null fields with real values matching your entity
-        val body = """{"success":true,"data":{"{{primary_key_field}}":"test-id"{{#each fields}}{{#unless is_primary_key}},"{{name}}":null{{/unless}}{{/each}}}}"""
+        val body = """{"success":true,"data":${sampleJson("test-id")}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getById("test-id")
         assertIs<Result.Success<{{entity_name}}>>(result)
@@ -1138,9 +1186,12 @@ class {{entity_name}}ApiClientTest {
     // getAll
     // -------------------------------------------------------------------------
 
+    // The page count is spelled both ways: the framework sends `total_pages`, while a service
+    // that camelCases its responses sends `totalPages`. The app's PaginationMeta reads one of them.
+
     @Test
     fun `getAll returns empty paginated list`() = runTest {
-        val body = """{"success":true,"data":[],"meta":{"total":0,"page":1,"limit":20,"totalPages":0,"hasNext":false,"hasPrev":false}}"""
+        val body = """{"success":true,"data":[],"meta":{"total":0,"page":1,"limit":20,"total_pages":0,"totalPages":0}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)
@@ -1148,8 +1199,7 @@ class {{entity_name}}ApiClientTest {
 
     @Test
     fun `getAll with items returns populated list`() = runTest {
-        // TODO: populate data array with a real entity JSON payload
-        val body = """{"success":true,"data":[{"{{primary_key_field}}":"item-1"{{#each fields}}{{#unless is_primary_key}},"{{name}}":null{{/unless}}{{/each}}}],"meta":{"total":1,"page":1,"limit":20,"totalPages":1,"hasNext":false,"hasPrev":false}}"""
+        val body = """{"success":true,"data":[${sampleJson("item-1")}],"meta":{"total":1,"page":1,"limit":20,"total_pages":1,"totalPages":1}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)
@@ -1177,15 +1227,15 @@ class {{entity_name}}ApiClientTest {
 
 /// Offline sync handler template — implements SyncEntityHandler for one entity.
 ///
-/// The generated stub handles standard CRUD push/pull operations and is fully
+/// The generated handler sends the standard CRUD operations and is fully
 /// generator-owned (marker-free, overwritten on every regen). Entity-specific
 /// operations (e.g. state transitions) are added by hand-writing the handler and
 /// disabling the `sync` target for that app.
 pub const SYNC_HANDLER_TEMPLATE: &str = r#"package {{package}}
 
 import {{entity_package}}.{{entity_name}}
-import {{mapper_package}}.{{entity_name}}FormData
 import {{api_package}}.{{entity_name}}ApiClient
+import {{framework base_package}}.domain.types.NetworkError
 import {{framework base_package}}.domain.types.Result
 import {{framework base_package}}.infrastructure.sync.PullResult
 import {{framework base_package}}.infrastructure.sync.PushResult
@@ -1214,7 +1264,9 @@ class {{entity_name}}SyncHandler(
 
     override val entityType: String = "{{collection}}"
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    // A queued change may leave out its empty optional fields; explicitNulls = false reads
+    // them as null instead of refusing the change.
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
 
     // -------------------------------------------------------------------------
     // Push — outbox → server
@@ -1223,45 +1275,42 @@ class {{entity_name}}SyncHandler(
     /**
      * Push a single outbox mutation to the server.
      *
-     * Dispatches on [operation]: "CREATE", "UPDATE", "DELETE".
-     * Add entity-specific operations (e.g. "TRANSITION") in a custom file.
+     * Dispatches on [operation]: "CREATE", "UPDATE", "DELETE". For the first two, [payload] is
+     * the serialized [{{entity_name}}]. Any other operation is an error, so that a change this
+     * handler cannot send is reported instead of being dropped from the queue.
      */
     override suspend fun push(
         operation: String,
         entityId: String,
         payload: String,
-    ): Result<PushResult> {
-        return when (operation) {
-            "CREATE" -> {
-                // TODO: decode payload and call entity-specific create endpoint.
-                // The generated API client delegates create to a custom extension.
-                // Example:
-                //   val form = json.decodeFromString<{{entity_name}}FormData>(payload)
-                //   when (val r = apiClient.create(form)) {
-                //       is Result.Success -> Result.Success(PushResult(serverId = r.data.id))
-                //       is Result.Error   -> Result.Error(r.error)
-                //   }
-                Result.Success(PushResult()) // no-op stub — hand-write the handler to implement CREATE push
-            }
-            "UPDATE" -> {
-                // TODO: decode payload and call entity-specific update endpoint.
-                // Example:
-                //   val form = json.decodeFromString<{{entity_name}}FormData>(payload)
-                //   when (val r = apiClient.update(entityId, form)) {
-                //       is Result.Success -> Result.Success(PushResult(serverId = r.data.id))
-                //       is Result.Error   -> Result.Error(r.error)
-                //   }
-                Result.Success(PushResult()) // no-op stub — hand-write the handler to implement UPDATE push
-            }
-            "DELETE" -> {
-                when (val r = apiClient.delete(entityId)) {
-                    is Result.Success -> Result.Success(PushResult())
-                    is Result.Error   -> Result.Error(r.error)
-                }
-            }
-            else -> Result.Success(PushResult())
-        }
+    ): Result<PushResult> = send(operation, entityId, payload, idempotencyKey = null)
+
+    /** As above; [idempotencyKey] lets the server recognise a change that is sent again. */
+    override suspend fun push(
+        operation: String,
+        entityId: String,
+        payload: String,
+        idempotencyKey: String,
+    ): Result<PushResult> = send(operation, entityId, payload, idempotencyKey)
+
+    private suspend fun send(
+        operation: String,
+        entityId: String,
+        payload: String,
+        idempotencyKey: String?,
+    ): Result<PushResult> = when (operation) {
+        "CREATE" ->
+            apiClient.create(decode(payload), idempotencyKey).map { PushResult(serverId = it.{{primary_key_field}}) }
+        "UPDATE" -> apiClient.update(entityId, decode(payload), idempotencyKey).map { PushResult() }
+        "DELETE" -> apiClient.delete(entityId, idempotencyKey).map { PushResult() }
+        else -> Result.Error(
+            NetworkError.UnknownError(
+                IllegalArgumentException("$entityType: unsupported sync operation '$operation'")
+            )
+        )
     }
+
+    private fun decode(payload: String): {{entity_name}} = json.decodeFromString(payload)
 
     // -------------------------------------------------------------------------
     // Pull — server → local

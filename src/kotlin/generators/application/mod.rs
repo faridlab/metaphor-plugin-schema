@@ -1,6 +1,7 @@
 //! Application layer generators (use cases, services, validators, mappers)
 
-use crate::ast::{Model, ModuleSchema, TypeRef};
+use crate::ast::{Field, Model, ModuleSchema, TypeRef};
+use crate::generators::dto::is_auto_field;
 use crate::kotlin::error::{MobileGenError, Result};
 use crate::kotlin::generators::write_generated_file;
 use crate::kotlin::generators::GenerationResult;
@@ -336,6 +337,7 @@ fn generate_mapper(
                 let is_nullable = f.type_ref.is_optional();
                 let default_val = form_default_value(&kt_type_non_nullable, is_nullable);
                 let form_is_nullable = is_nullable || default_val == "null";
+                let server_value = server_value(f, &kt_type_non_nullable);
                 FieldMappingData {
                     name: generator.type_mapper.to_kotlin_property_name(&f.name),
                     original_name: f.name.clone(),
@@ -343,7 +345,7 @@ fn generate_mapper(
                     kotlin_type_non_nullable: kt_type_non_nullable,
                     is_nullable,
                     form_is_nullable,
-                    is_primary_key: f.is_primary_key(),
+                    server_value,
                     form_default_value: default_val,
                 }
             }
@@ -353,12 +355,12 @@ fn generate_mapper(
     // Enum imports — exclude Metadata (handled by needs_metadata flag)
     let enum_imports: Vec<String> = enum_types.into_iter().filter(|t| t != "Metadata").collect();
 
-    // True when any non-PK field is required by the entity but optional on the
+    // True when any form field is required by the entity but optional on the
     // form (form_is_nullable && !is_nullable). Those fields call `.required(...)`
     // in toEntity, so the mapper must import the `required` helper.
     let needs_required = fields
         .iter()
-        .any(|f| f.form_is_nullable && !f.is_nullable && !f.is_primary_key);
+        .any(|f| f.form_is_nullable && !f.is_nullable && f.server_value.is_none());
 
     // Prepare template data
     let mapper_data = MapperData {
@@ -458,7 +460,9 @@ struct FieldMappingData {
     is_nullable: bool,
     /// True when the FormData field must be nullable (schema optional OR default is null)
     form_is_nullable: bool,
-    is_primary_key: bool,
+    /// Set for a field the server fills: the form leaves it out, and this is what a new
+    /// entity holds in its place until the server answers
+    server_value: Option<String>,
     /// Default value expression used in FormData data class parameter
     form_default_value: String,
 }
@@ -564,6 +568,7 @@ fn generate_validator(
                 let is_nullable = f.type_ref.is_optional();
                 let default_val = form_default_value(&kt_type_non_nullable, is_nullable);
                 let form_is_nullable = is_nullable || default_val == "null";
+                let server_value = server_value(f, &kt_type_non_nullable);
                 FieldMappingData {
                     name: generator.type_mapper.to_kotlin_property_name(&f.name),
                     original_name: f.name.clone(),
@@ -571,7 +576,7 @@ fn generate_validator(
                     kotlin_type_non_nullable: kt_type_non_nullable,
                     is_nullable,
                     form_is_nullable,
-                    is_primary_key: f.is_primary_key(),
+                    server_value,
                     form_default_value: default_val,
                 }
             }
@@ -653,6 +658,29 @@ fn is_not(b: &bool) -> bool {
     !b
 }
 
+/// The placeholder a new entity holds in `field` when the server fills it, by the rule the
+/// backend's write DTOs use. `None` for a field the user enters, and for a server-filled one
+/// of a type that has no placeholder: that one has to stay on the form.
+pub(crate) fn server_value(field: &Field, kotlin_type_non_nullable: &str) -> Option<String> {
+    let server_filled = field.is_primary_key()
+        || is_auto_field(&field.name)
+        || field.has_attribute("audit_metadata");
+    if !server_filled {
+        return None;
+    }
+    let value = match kotlin_type_non_nullable {
+        _ if field.is_primary_key() => r#""""#.to_string(),
+        _ if field.type_ref.is_optional() => "null".to_string(),
+        "Metadata" => "emptyMap()".to_string(),
+        "Instant" => "kotlinx.datetime.Instant.fromEpochMilliseconds(0)".to_string(),
+        "JsonElement" => "kotlinx.serialization.json.JsonObject(emptyMap())".to_string(),
+        "LocalDate" => "kotlinx.datetime.LocalDate(1970, 1, 1)".to_string(),
+        other => form_default_value(other, false),
+    };
+    // `form_default_value` answers null for a type it has no default for.
+    (field.type_ref.is_optional() || value != "null").then_some(value)
+}
+
 /// Compute the default value expression for a FormData field based on Kotlin type
 fn form_default_value(kotlin_type_non_nullable: &str, is_nullable: bool) -> String {
     if is_nullable {
@@ -672,7 +700,6 @@ fn form_default_value(kotlin_type_non_nullable: &str, is_nullable: bool) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::Field;
     use tempfile::tempdir;
 
     fn read_generated(dir: &Path, package_name: &str, relative: &str) -> String {
