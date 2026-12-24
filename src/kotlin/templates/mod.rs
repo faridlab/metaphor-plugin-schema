@@ -11,10 +11,17 @@ import {{this}}
 {{/each}}
 
 /**
+{{#if collection}}
  * {{name}} Entity
  *
  * Domain entity representing {{collection}} in the system.
  *
+{{else}}
+ * {{name}}
+ *
+ * A shape the schema declares under `types`, held inside other classes.
+ *
+{{/if}}
 {{#if description}}
  * {{description}}
  *
@@ -42,17 +49,15 @@ data class {{name}}(
 {{#each fields}}
 {{#if is_primary_key}}
     /** Primary key - unique identifier */
-    val {{name}}: {{{kotlin_type}}},
 {{else if is_sensitive}}
     /** {{original_name}} (SENSITIVE - never log or expose) */
-    val {{name}}: {{{kotlin_type}}},
-{{else if kotlin_type}}
-    /** {{original_name}} */
-    val {{name}}: {{{kotlin_type}}},
 {{else}}
     /** {{original_name}} */
-    val {{name}}: {{{kotlin_type}}},
 {{/if}}
+{{#if wire_name}}
+    @SerialName("{{{wire_name}}}")
+{{/if}}
+    val {{name}}: {{{kotlin_type}}}{{#if is_nullable}} = null{{/if}},
 {{/each}}
 ) {
 {{#if has_soft_delete_with_metadata}}
@@ -616,6 +621,15 @@ import kotlinx.datetime.Instant
 {{#if needs_local_date}}
 import kotlinx.datetime.LocalDate
 {{/if}}
+{{#each entity_imports}}
+import {{../entity_types_package}}.{{this}}
+{{/each}}
+{{#if needs_local_time}}
+import kotlinx.datetime.LocalTime
+{{/if}}
+{{#if needs_duration}}
+import kotlin.time.Duration
+{{/if}}
 {{#if needs_json_element}}
 import kotlinx.serialization.json.JsonElement
 {{/if}}
@@ -1078,11 +1092,11 @@ class {{entity_name}}ListViewModelTest {
 
     @Test
     fun `Load shows the items of the repository`() = runTest {
-        fakeRepo.items += sample("item-1")
+        fakeRepo.items += sample("{{ids.listed}}")
         viewModel.onIntent(CrudListIntent.Load)
         awaitLoad()
         assertEquals(1, fakeRepo.findAllCallCount)
-        assertEquals(listOf("item-1"), viewModel.currentState.items.map { it.{{primary_key_field}} })
+        assertEquals(listOf("{{ids.listed}}"), viewModel.currentState.items.map { it.{{primary_key_field}} })
     }
 
     // -------------------------------------------------------------------------
@@ -1103,16 +1117,16 @@ class {{entity_name}}ListViewModelTest {
 
     @Test
     fun `Delete intent calls delete on repository`() = runTest {
-        fakeRepo.items += sample("test-id")
-        viewModel.onIntent(CrudListIntent.Delete("test-id"))
+        fakeRepo.items += sample("{{ids.single}}")
+        viewModel.onIntent(CrudListIntent.Delete("{{ids.single}}"))
         assertEquals(CrudListEffect.DeleteSuccess, awaitEffect())
         assertEquals(1, fakeRepo.deleteCallCount)
-        assertEquals("test-id", fakeRepo.lastDeletedId)
+        assertEquals("{{ids.single}}", fakeRepo.lastDeletedId)
     }
 
     @Test
     fun `Delete on non-existent id shows an error`() = runTest {
-        viewModel.onIntent(CrudListIntent.Delete("missing-id"))
+        viewModel.onIntent(CrudListIntent.Delete("{{ids.missing}}"))
         val effect = assertIs<CrudListEffect.ShowError>(awaitEffect())
         assertIs<NetworkError.NotFound>(effect.error)
     }
@@ -1186,9 +1200,9 @@ class {{entity_name}}ApiClientTest {
 
     @Test
     fun `getById returns Success on 200`() = runTest {
-        val body = """{"success":true,"data":${sampleJson("test-id")}}"""
+        val body = """{"success":true,"data":${sampleJson("{{ids.single}}")}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
-        val result = client.getById("test-id")
+        val result = client.getById("{{ids.single}}")
         assertIs<Result.Success<{{entity_name}}>>(result)
     }
 
@@ -1209,7 +1223,7 @@ class {{entity_name}}ApiClientTest {
 
     @Test
     fun `getAll with items returns populated list`() = runTest {
-        val body = """{"success":true,"data":[${sampleJson("item-1")}],"meta":{"total":1,"page":1,"limit":20,"total_pages":1,"totalPages":1}}"""
+        val body = """{"success":true,"data":[${sampleJson("{{ids.listed}}")}],"meta":{"total":1,"page":1,"limit":20,"total_pages":1,"totalPages":1}}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
         val result = client.getAll()
         assertIs<Result.Success<*>>(result)
@@ -1225,7 +1239,7 @@ class {{entity_name}}ApiClientTest {
     fun `delete returns Success on 200`() = runTest {
         val body = """{"success":true}"""
         val client = {{entity_name}}ApiClient(buildClient(body), "http://localhost")
-        val result = client.delete("test-id")
+        val result = client.delete("{{ids.single}}")
         assertIs<Result.Success<Unit>>(result)
     }
 }

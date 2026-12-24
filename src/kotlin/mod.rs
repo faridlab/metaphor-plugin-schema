@@ -12,6 +12,7 @@ pub mod config;
 pub mod error;
 pub mod generators;
 pub mod lang;
+mod nested;
 pub mod package_detector;
 pub mod templates;
 
@@ -25,15 +26,10 @@ use std::path::Path;
 
 use crate::ast::ModuleSchema;
 use crate::parser;
+use crate::parser::yaml_parser::KotlinModuleConfig;
 
-/// Walk a `<module>/schema` directory and produce a [`ModuleSchema`] AST.
-///
-/// Lifted directly from the original mobilegen `main.rs::parse_module_schema`.
-/// Lives here so the kotlin module is fully self-contained — `crate::commands::kotlin`
-/// only needs to call `kotlin::parse_module_schema` and then `MobileGenerator::generate`.
-pub fn parse_module_schema(schema_path: &Path, module_name: &str) -> Result<ModuleSchema> {
-    let mut schema = ModuleSchema::new(module_name);
-
+/// The YAML files of a `<module>/schema` directory, hooks and workflows left out.
+fn model_files(schema_path: &Path) -> Result<Vec<std::path::PathBuf>> {
     // Directories to skip (non-model directories)
     const SKIP_DIRS: &[&str] = &["hooks", "workflows", "openapi"];
 
@@ -57,17 +53,66 @@ pub fn parse_module_schema(schema_path: &Path, module_name: &str) -> Result<Modu
         Ok(())
     }
 
-    let mut model_files = Vec::new();
-    find_model_files(schema_path, &mut model_files)
+    let mut files = Vec::new();
+    find_model_files(schema_path, &mut files)
         .map_err(|e| error::MobileGenError::SchemaParse(format!("read schema dir: {e}")))?;
+    Ok(files)
+}
 
-    for path in model_files {
-        let content = std::fs::read_to_string(&path).map_err(|e| {
-            error::MobileGenError::SchemaParse(format!("read {}: {e}", path.display()))
-        })?;
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|e| error::MobileGenError::SchemaParse(format!("read {}: {e}", path.display())))
+}
 
+/// The `config.kotlin` block of the module's index file; the default when there is none.
+///
+/// A block that cannot be read is an error: falling back to the default would silently give the
+/// app the wrong JSON keys.
+///
+/// # Errors
+/// When a schema file cannot be read, or the `config.kotlin` block cannot be parsed.
+pub fn module_config(schema_path: &Path) -> Result<KotlinModuleConfig> {
+    for path in model_files(schema_path)? {
+        let content = read(&path)?;
+        if !parser::is_model_index_file(&content) {
+            continue;
+        }
+        match parser::parse_model_index_yaml_str(&content) {
+            Ok(index) => {
+                if let Some(kotlin) = index.config.and_then(|c| c.kotlin) {
+                    return Ok(kotlin);
+                }
+            }
+            Err(e) => {
+                let declares_kotlin = serde_yaml::from_str::<serde_yaml::Value>(&content)
+                    .is_ok_and(|v| v.get("config").and_then(|c| c.get("kotlin")).is_some());
+                if declares_kotlin {
+                    return Err(error::MobileGenError::SchemaParse(format!(
+                        "parse {}: {e}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(KotlinModuleConfig::default())
+}
+
+/// Walk a `<module>/schema` directory and produce a [`ModuleSchema`] AST.
+///
+/// Lifted directly from the original mobilegen `main.rs::parse_module_schema`.
+/// Lives here so the kotlin module is fully self-contained — `crate::commands::kotlin`
+/// only needs to call `kotlin::parse_module_schema` and then `MobileGenerator::generate`.
+pub fn parse_module_schema(schema_path: &Path, module_name: &str) -> Result<ModuleSchema> {
+    let mut schema = ModuleSchema::new(module_name);
+    let config = module_config(schema_path)?;
+    let mut types = nested::Declarations::default();
+
+    for path in model_files(schema_path)? {
+        let content = read(&path)?;
         if parser::is_model_index_file(&content) {
             if let Ok(index) = parser::parse_model_index_yaml_str(&content) {
+                types.add_shared(&index.shared_types);
                 if let Some(cfg) = index.config.and_then(|c| c.generators) {
                     schema.generators_config = Some(cfg);
                 }
@@ -91,6 +136,7 @@ pub fn parse_module_schema(schema_path: &Path, module_name: &str) -> Result<Modu
             for yaml_enum in &yaml_schema.enums {
                 schema.enums.push(yaml_enum.clone().into_enum());
             }
+            types.add_model_file(&yaml_schema);
             let mut models = yaml_schema.into_models().map_err(|e| {
                 error::MobileGenError::SchemaParse(format!("convert {}: {e}", path.display()))
             })?;
@@ -106,6 +152,8 @@ pub fn parse_module_schema(schema_path: &Path, module_name: &str) -> Result<Modu
             schema.models.extend(models);
         }
     }
+
+    types.apply(&mut schema, config.nested_types)?;
 
     Ok(schema)
 }
