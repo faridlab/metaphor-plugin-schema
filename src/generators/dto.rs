@@ -1303,7 +1303,7 @@ impl Generator for DtoGenerator {
 }
 
 /// Columns the server fills on every write, absent from every write DTO.
-fn is_auto_field(name: &str) -> bool {
+pub(crate) fn is_auto_field(name: &str) -> bool {
     matches!(name, "id" | "created_at" | "updated_at" | "deleted_at" | "metadata")
 }
 

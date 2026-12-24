@@ -139,3 +139,38 @@ fn api_path_uses_the_configured_segment_and_none_for_the_product_module() {
         assert_contains(&client, &format!(r#"basePath = "$baseUrl{path}""#));
     }
 }
+
+#[test]
+fn form_leaves_out_what_the_server_sets() {
+    let dto = generate(GenerationTarget::Mappers, "TaskDTO.kt");
+    let (_, form) = dto
+        .split_once("data class TaskFormData(")
+        .expect("the form is generated");
+    assert_eq!(
+        form,
+        "\n    val title: String = \"\",\n    val status: TaskStatus? = null,\n    val dueDate: LocalDate? = null,\n    val notes: String? = null,\n)\n"
+    );
+
+    let mapper = generate(GenerationTarget::Mappers, "TaskMapper.kt");
+    assert_contains(
+        &mapper,
+        "createdAt = kotlinx.datetime.Instant.fromEpochMilliseconds(0), // Assigned by backend",
+    );
+    assert_contains(&mapper, "deletedAt = null, // Assigned by backend");
+    assert_contains(&mapper, "metadata = emptyMap(), // Assigned by backend");
+    // What the user must enter is still checked.
+    assert_contains(&mapper, r#"dueDate = formData.dueDate.required("dueDate")"#);
+}
+
+#[test]
+fn a_server_set_text_field_is_not_validated_on_the_form() {
+    let mut schema = schema();
+    schema.models[0].fields = vec![field("created_at", PrimitiveType::String)];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let generator = MobileGenerator::new("com.test").expect("templates are valid");
+    let result = generator
+        .generate(&schema, &[GenerationTarget::Validators], dir.path())
+        .expect("generation succeeds");
+    let validator = std::fs::read_to_string(&result.generated_files[0]).expect("readable");
+    assert!(!validator.contains("formData.createdAt"), "{validator}");
+}

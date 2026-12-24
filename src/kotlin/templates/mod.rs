@@ -630,7 +630,7 @@ typealias {{entity_name}}ListDTO = ListDTO<{{entity_name}}DTO>
 
 data class {{entity_name}}FormData(
 {{#each fields}}
-{{#unless is_primary_key}}
+{{#unless server_value}}
     val {{name}}: {{{kotlin_type_non_nullable}}}{{#if form_is_nullable}}?{{/if}} = {{{form_default_value}}},
 {{/unless}}
 {{/each}}
@@ -667,8 +667,8 @@ class {{entity_name}}Mapper : BaseEntityMapper<{{entity_name}}, {{entity_name}}D
 
     override fun toEntity(formData: {{entity_name}}FormData): {{entity_name}} = {{entity_name}}(
 {{#each fields}}
-{{#if is_primary_key}}
-        {{name}} = "", // Assigned by backend
+{{#if server_value}}
+        {{name}} = {{{server_value}}}, // Assigned by backend
 {{else}}
         {{name}} = formData.{{name}}{{#if form_is_nullable}}{{#unless is_nullable}}.required("{{name}}"){{/unless}}{{/if}},
 {{/if}}
@@ -705,7 +705,7 @@ class {{entity_name}}Validator : BaseEntityValidator<{{entity_name}}FormData>() 
     override fun validate(formData: {{entity_name}}FormData): ValidationResult {
         val errors = buildErrors(
 {{#each fields}}
-{{#unless is_primary_key}}
+{{#unless server_value}}
 {{#if (eq kotlin_type_non_nullable "String")}}
 {{#unless is_nullable}}
             "{{name}}" to applyRules(formData.{{name}}, requiredString("{{name}}")),
