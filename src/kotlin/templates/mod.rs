@@ -4,8 +4,6 @@
 pub const ENTITY_TEMPLATE: &str = r#"package {{package}}
 
 import kotlinx.serialization.*
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 {{#each imports}}
 import {{this}}
 {{/each}}

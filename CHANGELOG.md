@@ -21,6 +21,7 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ### Fixed
 
+- Generated entities import JSON types only when a field uses them, so static analysis of an app finds no unused imports.
 - Generated Kotlin did not compile for enum values that are no Kotlin name, integer primary keys, `time` and
   `duration` fields, fields typed by another model or by a type from another file, and lists of enums in DTOs.
 
