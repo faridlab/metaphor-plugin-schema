@@ -6,6 +6,9 @@ pub mod infrastructure;
 pub mod presentation;
 pub mod tests;
 
+#[cfg(test)]
+mod generated_code_tests;
+
 use crate::ast::ModuleSchema;
 use crate::kotlin::config::GenerationTarget;
 use crate::kotlin::error::Result;
@@ -24,6 +27,9 @@ pub struct MobileGenerator {
     pub package_name: String,
     /// Skip existing files (even without // <<< CUSTOM marker)
     pub skip_existing: bool,
+    /// The module segment of the API paths (`/api/v1/{segment}/{collection}`): empty for the
+    /// product's own module, which mounts at `/api/v1/{collection}`. `None` uses the module name.
+    pub api_segment: Option<String>,
 }
 
 impl MobileGenerator {
@@ -48,7 +54,17 @@ impl MobileGenerator {
             handlebars,
             package_name,
             skip_existing: false,
+            api_segment: None,
         })
+    }
+
+    /// The part of an API path between `/api/v1` and the collection: `/{segment}`, or nothing
+    /// for the product's own module. See [`Self::api_segment`].
+    pub(crate) fn api_module_path(&self, module_name: &str) -> String {
+        match self.api_segment.as_deref().unwrap_or(module_name) {
+            "" => String::new(),
+            segment => format!("/{segment}"),
+        }
     }
 
     /// True base package (hand-written framework root), e.g. `com.bersihir`.

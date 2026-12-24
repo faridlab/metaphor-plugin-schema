@@ -266,6 +266,7 @@ fn generate_api_client(
         entity_name: entity_name.clone(),
         entity_name_lowercase,
         collection,
+        api_module_path: generator.api_module_path(module_name),
         module_lower: module_lower.clone(),
     };
 
@@ -392,6 +393,8 @@ struct ApiClientData {
     entity_name: String,
     entity_name_lowercase: String,
     collection: String,
+    /// `/<module>`, or empty for the product's own module
+    api_module_path: String,
     module_lower: String,
 }
 
