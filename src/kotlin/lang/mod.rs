@@ -246,8 +246,18 @@ impl KotlinTypeMapper {
         }
     }
 
-    /// Convert a field name to Kotlin property name (camelCase)
+    /// Convert a field name to Kotlin property name (camelCase). A name that is a Kotlin hard keyword, such as
+    /// `class`, is written between backticks.
     pub fn to_kotlin_property_name(&self, name: &str) -> String {
+        let property = Self::camel_property_name(name);
+        if KOTLIN_HARD_KEYWORDS.contains(&property.as_str()) {
+            format!("`{property}`")
+        } else {
+            property
+        }
+    }
+
+    fn camel_property_name(name: &str) -> String {
         // If it's already camelCase or has underscores, convert properly
         let chars: Vec<char> = name.chars().collect();
         let mut result = String::new();
@@ -304,6 +314,38 @@ impl Default for KotlinTypeMapper {
         Self::new()
     }
 }
+
+/// The words Kotlin never accepts as an identifier without backticks.
+const KOTLIN_HARD_KEYWORDS: [&str; 28] = [
+    "as",
+    "break",
+    "class",
+    "continue",
+    "do",
+    "else",
+    "false",
+    "for",
+    "fun",
+    "if",
+    "in",
+    "interface",
+    "is",
+    "null",
+    "object",
+    "package",
+    "return",
+    "super",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typealias",
+    "typeof",
+    "val",
+    "var",
+    "when",
+    "while",
+];
 
 /// The declared types a `TypeRef` mentions, through lists, maps and optionals.
 #[must_use]
@@ -428,5 +470,18 @@ mod tests {
         assert_eq!(mapper.to_kotlin_class_name("user"), "User");
         assert_eq!(mapper.to_kotlin_class_name("order_item"), "OrderItem");
         assert_eq!(mapper.to_kotlin_class_name("first_name"), "FirstName");
+    }
+}
+
+#[cfg(test)]
+mod property_name_tests {
+    use super::KotlinTypeMapper;
+
+    #[test]
+    fn a_field_named_like_a_keyword_is_quoted() {
+        let types = KotlinTypeMapper::new();
+        assert_eq!(types.to_kotlin_property_name("class"), "`class`");
+        assert_eq!(types.to_kotlin_property_name("class_name"), "className");
+        assert_eq!(types.to_kotlin_property_name("Object"), "`object`");
     }
 }

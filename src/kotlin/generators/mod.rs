@@ -48,6 +48,8 @@ impl MobileGenerator {
     /// Create a new mobile generator
     pub fn new(package_name: impl Into<String>) -> Result<Self> {
         let mut handlebars = Handlebars::new();
+        // The output is Kotlin source, so nothing in it is escaped as HTML.
+        handlebars.register_escape_fn(handlebars::no_escape);
 
         // Register all templates + helpers
         Self::register_templates(&mut handlebars)?;
